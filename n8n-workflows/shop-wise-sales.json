@@ -1,0 +1,40 @@
+{
+  "name": "WF-02 Shop-wise Sales Report (Ray Fish)",
+  "nodes": [
+    { "parameters": {}, "id": "1", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [260, 300] },
+    {
+      "parameters": {
+        "jsCode": "const today = new Date().toISOString().slice(0,10);\nreturn [{ json: { date: today } }];"
+      },
+      "id": "2", "name": "Set Date", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/v_sales_by_shop",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "*" }, { "name": "sale_date", "value": "=eq.{{$json.date}}" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "3", "name": "Supabase Get Shop Sales", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [760, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = Array.isArray($input.first().json) ? $input.first().json : $input.all().map(i=>i.json);\n// If httpRequest returns array in one item, normalize\nconst data = Array.isArray(rows) && rows.length && rows[0].shop_name !== undefined ? rows : (Array.isArray($json) ? $json : []);\nconst list = (Array.isArray(data) ? data : []).map(r => ({ shop: r.shop_name, sale_date: r.sale_date, sales_count: Number(r.sales_count||0), total_sales: Number(r.total_sales||0), amount_paid: Number(r.amount_paid||0), amount_due: Number(r.amount_due||0) }));\nconst total = list.reduce((s,r)=>s+r.total_sales,0);\nreturn [{ json: { report: 'Shop-wise Sales', date: $node['Set Date'].json.date, shops: list, total_sales: total } }];"
+      },
+      "id": "4", "name": "Format Shop-wise Sales", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1020, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Set Date", "type": "main", "index": 0 }]] },
+    "Set Date": { "main": [[{ "node": "Supabase Get Shop Sales", "type": "main", "index": 0 }]] },
+    "Supabase Get Shop Sales": { "main": [[{ "node": "Format Shop-wise Sales", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-02",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

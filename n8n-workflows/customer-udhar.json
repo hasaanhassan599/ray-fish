@@ -1,0 +1,33 @@
+{
+  "name": "WF-06 Customer Udhar Report (Ray Fish)",
+  "nodes": [
+    { "parameters": {}, "id": "1", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [260, 300] },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/v_outstanding_udhar",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "customer_id,customer_name,phone,balance_due" }, { "name": "order", "value": "balance_due.desc" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "2", "name": "Supabase Get Udhar", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [540, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = Array.isArray($json) ? $json : $input.all().map(i=>i.json);\nconst list = rows.filter(r=>Number(r.balance_due||0) > 0).map(r => ({ customer: r.customer_name, phone: r.phone || '', balance_due: Number(r.balance_due||0) }));\nconst total = list.reduce((s,r)=>s+r.balance_due,0);\nreturn [{ json: { report: 'Customer Udhar (Outstanding)', total_outstanding: total, customers: list, count: list.length } }];"
+      },
+      "id": "3", "name": "Format Udhar", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [820, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supabase Get Udhar", "type": "main", "index": 0 }]] },
+    "Supabase Get Udhar": { "main": [[{ "node": "Format Udhar", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-06",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

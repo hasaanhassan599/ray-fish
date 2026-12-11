@@ -1,0 +1,66 @@
+{
+  "name": "WF-01 Daily Profit Loss (Ray Fish)",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1",
+      "name": "Manual Trigger",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const today = new Date().toISOString().slice(0,10);\nreturn [{ json: { start: today, end: today, shop_id: null } }];"
+      },
+      "id": "2",
+      "name": "Set Date Range (Today)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [500, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/rpc/calc_profit",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+            { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" },
+            { "name": "Content-Type", "value": "application/json" }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"p_start\": \"{{$json.start}}\",\n  \"p_end\": \"{{$json.end}}\",\n  \"p_shop_id\": {{$json.shop_id === null ? 'null' : '\"'+$json.shop_id+'\"'}}\n}",
+        "options": {}
+      },
+      "id": "3",
+      "name": "Supabase RPC calc_profit",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [760, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const row = Array.isArray($json) ? $json[0] : ($json.data?.[0] || $json);\nconst revenue = Number(row.revenue||0);\nconst cogs = Number(row.cogs||0);\nconst expenses = Number(row.expenses||0);\nconst wastage = Number(row.wastage_cost||0);\nconst net = Number(row.net_profit ?? (revenue-cogs-expenses-wastage));\nreturn [{ json: { report: 'Daily Profit/Loss', date: $node['Set Date Range (Today)'].json.start, revenue, cogs, expenses, wastage_cost: wastage, net_profit: net } }];"
+      },
+      "id": "4",
+      "name": "Format Profit/Loss",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1020, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Set Date Range (Today)", "type": "main", "index": 0 }]] },
+    "Set Date Range (Today)": { "main": [[{ "node": "Supabase RPC calc_profit", "type": "main", "index": 0 }]] },
+    "Supabase RPC calc_profit": { "main": [[{ "node": "Format Profit/Loss", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-01",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

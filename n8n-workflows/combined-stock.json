@@ -1,0 +1,33 @@
+{
+  "name": "WF-03 Combined Stock Report (Ray Fish)",
+  "nodes": [
+    { "parameters": {}, "id": "1", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [260, 300] },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/v_stock_combined_active",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "fish_type_id,fish_name,combined_qty_kg" }, { "name": "order", "value": "fish_name.asc" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "2", "name": "Supabase Get Combined Stock", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [540, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = Array.isArray($json) ? $json : $input.all().map(i=>i.json);\nconst stock = rows.filter(r=>r && r.fish_name).map(r => ({ fish: r.fish_name, combined_qty_kg: Number(r.combined_qty_kg||0) }));\nconst lines = stock.map(s => `${s.fish}: ${s.combined_qty_kg.toFixed(3)} KG`);\nreturn [{ json: { report: 'Combined Stock (Active Shops)', stock, message_lines: lines } }];"
+      },
+      "id": "3", "name": "Format Stock", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [820, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Supabase Get Combined Stock", "type": "main", "index": 0 }]] },
+    "Supabase Get Combined Stock": { "main": [[{ "node": "Format Stock", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-03",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

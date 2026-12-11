@@ -1,0 +1,34 @@
+{
+  "name": "WF-05 Staff-wise Sales Report (Ray Fish)",
+  "nodes": [
+    { "parameters": {}, "id": "1", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [260, 300] },
+    { "parameters": { "jsCode": "const today = new Date().toISOString().slice(0,10);\nreturn [{ json: { date: today } }];" }, "id": "2", "name": "Set Date", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [500, 300] },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/sales",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "id,sale_date,total_amount,staff_id,staff(full_name)" }, { "name": "sale_date", "value": "=eq.{{$json.date}}" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "3", "name": "Supabase Get Sales by Staff", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [760, 300] },
+    {
+      "parameters": {
+        "jsCode": "const rows = Array.isArray($json) ? $json : $input.all().map(i=>i.json);\nconst map = {};\nfor (const r of rows) {\n  const name = r.staff?.full_name || 'Unassigned';\n  if (!map[name]) map[name] = { staff: name, sales_count: 0, total_sales: 0 };\n  map[name].sales_count += 1;\n  map[name].total_sales += Number(r.total_amount||0);\n}\nconst list = Object.values(map).sort((a,b)=>b.total_sales-a.total_sales);\nreturn [{ json: { report: 'Staff-wise Sales', date: $node['Set Date'].json.date, staff: list, total_sales: list.reduce((s,r)=>s+r.total_sales,0) } }];"
+      },
+      "id": "4", "name": "Format Staff Sales", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [1020, 300]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Set Date", "type": "main", "index": 0 }]] },
+    "Set Date": { "main": [[{ "node": "Supabase Get Sales by Staff", "type": "main", "index": 0 }]] },
+    "Supabase Get Sales by Staff": { "main": [[{ "node": "Format Staff Sales", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-05",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}

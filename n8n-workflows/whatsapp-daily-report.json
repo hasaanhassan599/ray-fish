@@ -1,0 +1,75 @@
+{
+  "name": "WF-07 WhatsApp Daily Report (Manual, Ray Fish)",
+  "nodes": [
+    { "parameters": {}, "id": "1", "name": "Manual Trigger", "type": "n8n-nodes-base.manualTrigger", "typeVersion": 1, "position": [220, 300] },
+    { "parameters": { "jsCode": "const today = new Date().toISOString().slice(0,10);\nreturn [{ json: { date: today } }];" }, "id": "2", "name": "Set Date", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [430, 300] },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/rpc/calc_profit",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Content-Type", "value": "application/json" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={ \"p_start\": \"{{$json.date}}\", \"p_end\": \"{{$json.date}}\", \"p_shop_id\": null }",
+        "options": {}
+      },
+      "id": "3", "name": "Get Profit (RPC)", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [660, 180]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/v_stock_combined_active",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "fish_name,combined_qty_kg" }, { "name": "order", "value": "fish_name.asc" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "4", "name": "Get Combined Stock", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [660, 320]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{$env.SUPABASE_URL}}/rest/v1/v_outstanding_udhar",
+        "sendQuery": true,
+        "queryParameters": { "parameters": [ { "name": "select", "value": "balance_due" } ] },
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "apikey", "value": "={{$env.SUPABASE_SERVICE_ROLE_KEY}}" }, { "name": "Authorization", "value": "=Bearer {{$env.SUPABASE_SERVICE_ROLE_KEY}}" } ] },
+        "options": {}
+      },
+      "id": "5", "name": "Get Udhar", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [660, 460]
+    },
+    {
+      "parameters": {
+        "jsCode": "// This node expects to be run after merging; for manual simplicity, build a basic message using available inputs.\nconst date = $node['Set Date'].json.date;\nfunction num(n){ return 'Rs. ' + Number(n||0).toLocaleString('en-PK', {maximumFractionDigits:2}); }\n// Profit may come as array\nlet profitRaw = $items('Get Profit (RPC)')?.[0]?.json;\nif (Array.isArray(profitRaw)) profitRaw = profitRaw[0] || {};\nconst stockRows = ($items('Get Combined Stock')||[]).map(i=>i.json).filter(r=>r.fish_name);\nconst udharRows = ($items('Get Udhar')||[]).map(i=>i.json);\nconst totalUdhar = udharRows.reduce((s,r)=>s+Number(r.balance_due||0),0);\nconst stockLines = stockRows.map(r => `${r.fish_name}: ${Number(r.combined_qty_kg||0).toFixed(3)} KG`).join('\\n') || 'No stock data';\nconst msg = `RAY FISH DAILY REPORT\\n\\nDate: ${date}\\n\\nTOTAL SALES: ${num(profitRaw?.revenue)}\\nTOTAL EXPENSES: ${num(profitRaw?.expenses)}\\nFISH COST: ${num(profitRaw?.cogs)}\\nWASTAGE COST: ${num(profitRaw?.wastage_cost)}\\nNET PROFIT/LOSS: ${num(profitRaw?.net_profit)}\\n\\nCUSTOMER UDHAR: ${num(totalUdhar)}\\n\\nREMAINING COMBINED STOCK:\\n${stockLines}`;\nreturn [{ json: { date, message: msg } }];"
+      },
+      "id": "6", "name": "Build WhatsApp Message", "type": "n8n-nodes-base.code", "typeVersion": 2, "position": [940, 320]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "=https://graph.facebook.com/v20.0/{{$env.WHATSAPP_PHONE_NUMBER_ID}}/messages",
+        "sendHeaders": true,
+        "headerParameters": { "parameters": [ { "name": "Authorization", "value": "=Bearer {{$env.WHATSAPP_ACCESS_TOKEN}}" }, { "name": "Content-Type", "value": "application/json" } ] },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"messaging_product\": \"whatsapp\",\n  \"to\": \"{{$env.WHATSAPP_REPORT_TO_NUMBER}}\",\n  \"type\": \"text\",\n  \"text\": { \"body\": {{$json.message}} }\n}",
+        "options": {}
+      },
+      "id": "7", "name": "Send WhatsApp (Cloud API)", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2, "position": [1200, 320]
+    }
+  ],
+  "connections": {
+    "Manual Trigger": { "main": [[{ "node": "Set Date", "type": "main", "index": 0 }]] },
+    "Set Date": { "main": [[{ "node": "Get Profit (RPC)", "type": "main", "index": 0 }, { "node": "Get Combined Stock", "type": "main", "index": 0 }, { "node": "Get Udhar", "type": "main", "index": 0 }]] },
+    "Get Profit (RPC)": { "main": [[{ "node": "Build WhatsApp Message", "type": "main", "index": 0 }]] },
+    "Get Combined Stock": { "main": [[{ "node": "Build WhatsApp Message", "type": "main", "index": 0 }]] },
+    "Get Udhar": { "main": [[{ "node": "Build WhatsApp Message", "type": "main", "index": 0 }]] }
+  },
+  "active": false,
+  "settings": { "executionOrder": "v1" },
+  "versionId": "wf-07",
+  "meta": { "templateCredsSetupCompleted": false },
+  "tags": []
+}
