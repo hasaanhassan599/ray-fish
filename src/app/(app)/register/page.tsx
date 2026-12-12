@@ -88,9 +88,9 @@ export default function RegisterPage() {
     if (row.new_customer_name.trim()) {
       const name = row.new_customer_name.trim();
       const existing = findCustomerByName(next, name);
-      if (existing) throw new Error(`This member is already added: "${existing.name}". Please select the existing customer instead of creating a duplicate.`);
+      if (existing) throw new Error(existing.is_archived ? `This member already exists but is archived: "${existing.name}". Restore the customer from Customer Udhar instead of adding a duplicate.` : `This member is already added: "${existing.name}". Please select the existing customer instead of creating a duplicate.`);
       const id = uid();
-      next.customers.push({ id, name, phone: null, address: null, notes: "Added from Register", is_active: true } as any);
+      next.customers.push({ id, name, phone: null, address: null, notes: "Added from Register", is_active: true, is_archived: false } as any);
       return id;
     }
     return row.customer_id || "c_walkin";

@@ -50,7 +50,7 @@ export default function ReportsPage() {
     });
     const udharSales = sales.filter((s: any) => Number(s.amount_due) > 0);
     const collections = db.payments.filter((pmt: any) => pmt.payment_date >= start && pmt.payment_date <= end && !pmt.sale_id && (!sid || pmt.shop_id === sid));
-    const customerRows = db.customers.map((c: any) => ({ name: c.name, phone: c.phone || "-", balance: customerBalance(db, c.id) }));
+    const customerRows = db.customers.filter((c: any) => !c.is_archived).map((c: any) => ({ name: c.name, phone: c.phone || "-", balance: customerBalance(db, c.id) }));
     const stockRows = db.fish_types.map((ft: any) => {
       const row: any = { fish: ft.name, combined: combinedStockForFish(db, ft.id) };
       db.shops.forEach((sh: any) => { row[sh.id] = stockForShopFish(db, sh.id, ft.id); });

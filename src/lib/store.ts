@@ -202,8 +202,8 @@ function seedDemo() {
       { id: 'st2', full_name: 'Ahmed', phone: '0300-2222222', role_title: 'Salesman', default_shop_id: 's2', is_active: true },
     ],
     customers: [
-      { id: 'c_walkin', name: 'Walk-in Customer', phone: '' as string | null, address: '' as string | null, notes: 'Default walk-in' as string | null, is_active: true },
-      { id: 'c1', name: 'Usman', phone: '0300-3333333' as string | null, address: '' as string | null, notes: '' as string | null, is_active: true },
+      { id: 'c_walkin', name: 'Walk-in Customer', phone: '' as string | null, address: '' as string | null, notes: 'Default walk-in' as string | null, is_active: true, is_archived: false },
+      { id: 'c1', name: 'Usman', phone: '0300-3333333' as string | null, address: '' as string | null, notes: '' as string | null, is_active: true, is_archived: false },
     ],
     purchases: [] as any[],
     stock_movements: [] as any[],
@@ -235,6 +235,7 @@ export function loadDemo(): DemoDB {
     if (!parsed.beopari_suppliers) parsed.beopari_suppliers = [];
     if (!parsed.beopari_entries) parsed.beopari_entries = [];
     if (!parsed.shops) return seedDemo();
+    parsed.customers = (parsed.customers || []).map((c: any) => ({ ...c, is_archived: !!c.is_archived }));
     return parsed;
   } catch { const s = seedDemo(); localStorage.setItem(DEMO_KEY, JSON.stringify(s)); return s; }
 }

@@ -279,7 +279,7 @@ export default function SalesPage() {
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Customer (optional)</label>
                 <select value={customerId} onChange={e => setCustomerId(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                  {db.customers.filter((c: any) => c.is_active).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ""}</option>)}
+                  {db.customers.filter((c: any) => c.is_active && !(c as any).is_archived).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ""}</option>)}
                 </select>
               </div>
             </div>
