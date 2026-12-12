@@ -1,10 +1,11 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { loadDemo, saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName } from "@/lib/store";
+import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment } from "@/lib/db";
+import { saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 import { EXPENSE_CATEGORIES } from "@/lib/types";
-import { Plus, Trash2, Save } from "lucide-react";
+import { Plus, Trash2, Save, RefreshCw } from "lucide-react";
 
 type RowType = "sale" | "malmunde" | "expense" | "udhar_payment";
 type SheetRow = {
@@ -49,8 +50,11 @@ export default function RegisterPage() {
   const [dateFilter, setDateFilter] = useState(todayISO());
   const [err, setErr] = useState("");
   const [ok, setOk] = useState("");
-  const [mode, setMode] = useState<"sheet" | "single">("sheet");
+  const [entryMode, setEntryMode] = useState<"sheet" | "single">("sheet");
   const [actualCash, setActualCash] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const mode = getMode();
 
   // fast sheet
   const [rows, setRows] = useState<SheetRow[]>([]);
@@ -62,12 +66,13 @@ export default function RegisterPage() {
   const [sPay, setSPay] = useState("cash"); const [sCust, setSCust] = useState("c_walkin"); const [sNewCust, setSNewCust] = useState("");
   const [sCat, setSCat] = useState("ice"); const [sDesc, setSDesc] = useState(""); const [sAmt, setSAmt] = useState("");
 
-  useEffect(() => { const d = loadDemo(); setDb(d); const first = d.shops.find((s: any) => s.status === "active")?.id || ""; setShopId(first); setRows([newRow(d.fish_types[0]?.id || "", String(d.fish_types[0]?.default_sell_price ?? ""))]); }, []);
+  async function refresh(initial=false){ setLoading(true); try { const d = await loadDb(); setDb(d); if(initial){ const first = d.shops.find((s: any) => s.status === "active")?.id || ""; setShopId((prev)=>prev||first); setRows((prev)=> prev.length? prev : [newRow(d.fish_types[0]?.id || "", String(d.fish_types[0]?.default_sell_price ?? ""))]); } setErr(""); } catch(e:any){ setErr(e?.message||"Failed to load"); } finally { setLoading(false); } }
+  useEffect(() => { refresh(true); }, []);
   function persist(next: DemoDB) { setDb({ ...next }); saveDemo(next); }
 
   const activeShops = useMemo(() => db?.shops.filter((s: any) => s.status === "active") || [], [db]);
   const fishTypes = useMemo(() => db?.fish_types.filter((f: any) => f.is_active) || [], [db]);
-  const customers = useMemo(() => db?.customers.filter((c: any) => c.is_active) || [], [db]);
+  const customers = useMemo(() => db?.customers.filter((c: any) => c.is_active && !c.is_archived) || [], [db]);
 
   function setRow(id: string, patch: Partial<SheetRow>) {
     setRows((prev) => prev.map((r) => {
@@ -171,33 +176,163 @@ export default function RegisterPage() {
     }
   }
 
-  function saveAllRows() {
+
+  async function saveAllRows() {
     if (!db) return;
     setErr(""); setOk("");
     if (!shopId) return setErr("Select a shop at the top.");
-    const next: DemoDB = JSON.parse(JSON.stringify(db));
+    setBusy(true);
     try {
-      rows.forEach((row, i) => validateAndApplyRow(next, row, i, date, shopId));
-      persist(next);
+      const next: DemoDB = JSON.parse(JSON.stringify(db));
+      // resolve new customers first (supabase creates real ids; demo uses local)
+      const resolved: { row: SheetRow; customer_id: string }[] = [];
+      for (const row of rows) {
+        let custId = row.customer_id || "c_walkin";
+        if ((row.row_type === "sale" && row.payment_method === "udhar") || row.row_type === "udhar_payment") {
+          if (row.new_customer_name.trim()) {
+            const name = row.new_customer_name.trim();
+            const existing = findCustomerByName(db, name);
+            if (existing) throw new Error(existing.is_archived ? `This member already exists but is archived: "${existing.name}". Restore the customer from Customer Udhar instead of adding a duplicate.` : `This member is already added: "${existing.name}". Please select the existing customer instead of creating a duplicate.`);
+            if (mode === "supabase") {
+              const created:any = await insertCustomer({ name, phone: null, address: null, notes: "Added from Register", is_active: true, is_archived: false });
+              custId = created.id;
+            } else {
+              const id = uid(); next.customers.push({ id, name, phone: null, address: null, notes: "Added from Register", is_active: true, is_archived: false } as any); custId = id;
+            }
+          } else {
+            custId = row.customer_id || "c_walkin";
+          }
+        }
+        resolved.push({ row, customer_id: custId });
+      }
+
+      if (mode === "supabase") {
+        for (let i=0;i<resolved.length;i++) {
+          const { row, customer_id: custId } = resolved[i];
+          const label = `Row ${i+1}`;
+          const shop = db.shops.find((s:any)=>s.id===shopId);
+          if (!shop) throw new Error(`${label}: select a shop.`);
+          if (shop.status !== "active") throw new Error(`${label}: shop is inactive.`);
+          if (row.row_type === "sale") {
+            if (!row.fish_type_id) throw new Error(`${label}: select fish variety.`);
+            const { kg, rate, base, arat, total } = calcRow(row);
+            if (!(kg>0)) throw new Error(`${label}: KG must be greater than 0.`);
+            if (rate < 0) throw new Error(`${label}: rate cannot be negative.`);
+            const isUdhar = row.payment_method === "udhar";
+            if (isUdhar && (!custId || custId === "c_walkin")) throw new Error(`${label}: select/enter a customer for Udhar sale.`);
+            const amountPaid = isUdhar ? 0 : total;
+            const due = isUdhar ? total : 0;
+            const status = due <= 0.01 ? "paid" : (amountPaid>0?"partial":"unpaid");
+            const saleId = uid();
+            const costPerKg = avgCostPerKg(db, shopId, row.fish_type_id);
+            await insertSaleBundle({
+              sale: { id: saleId, shop_id: shopId, customer_id: custId || null, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0) : 0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
+              items: [{ id: uid(), sale_id: saleId, fish_type_id: row.fish_type_id, qty_kg: kg, rate_per_kg: rate, line_total: base, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg*kg, size_label: row.size_label || null }],
+              stockMovements: [{ id: uid(), shop_id: shopId, fish_type_id: row.fish_type_id, movement_type: "sale", qty_kg: kg, unit_cost: costPerKg, movement_date: date, related_sale_id: saleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null, notes: `Register sale${row.size_label ? ` (${row.size_label})` : ""}${row.apply_arat ? ` +${row.arat_percent}% arat` : ""}` }],
+              payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: custId || null, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
+              due: (isUdhar ? { id: uid(), customer_id: custId, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
+            });
+          } else if (row.row_type === "malmunde") {
+            if (!row.fish_type_id) throw new Error(`${label}: select fish variety for Malmunde.`);
+            const kg = Number(row.qty_kg)||0; const rate = Number(row.rate_per_kg)||0;
+            if (!(kg>0)) throw new Error(`${label}: Malmunde KG must be greater than 0.`);
+            await insertMalmunde({ shop_id: shopId, fish_type_id: row.fish_type_id, entry_date: date, size_label: row.size_label || null, qty_kg: kg, rate_per_kg: rate, estimated_value: kg*rate, status: "on_hand", notes: row.description || null });
+          } else if (row.row_type === "expense") {
+            const amt = Number(row.amount_manual)||0;
+            if (!(amt>0)) throw new Error(`${label}: expense amount must be greater than 0.`);
+            const method = (row.payment_method === "udhar" ? "cash" : row.payment_method) || "cash";
+            await insertExpense({ shop_id: shopId, category: row.expense_category || "other", amount: amt, expense_date: date, payment_method: method, description: row.description || row.expense_category, notes: row.description || "" });
+          } else if (row.row_type === "udhar_payment") {
+            const amt = Number(row.amount_manual)||0;
+            if (!(amt>0)) throw new Error(`${label}: received amount must be greater than 0.`);
+            if (!custId || custId === "c_walkin") throw new Error(`${label}: select/enter a customer for udhar payment.`);
+            await recordUdharPayment({ customer_id: custId, shop_id: shopId, payment_date: date, method: (row.payment_method === "udhar" ? "cash" : row.payment_method), amount: amt, notes: row.description || "Udhar payment received (Register)" });
+          }
+        }
+        await refresh();
+      } else {
+        rows.forEach((row, i) => {
+          // for demo, reuse old logic by mutating next
+          // but ensure new customer added into next already
+          const r2 = { ...row };
+          // if new customer was pre-created in next, point to it
+          if (r2.new_customer_name.trim()) {
+            const name = r2.new_customer_name.trim();
+            const existing = findCustomerByName(next, name);
+            if (existing) r2.customer_id = existing.id;
+          }
+          validateAndApplyRow(next, r2, i, date, shopId);
+        });
+        persist(next);
+      }
       setRows([newRow(fishTypes[0]?.id || "", String(fishTypes[0]?.default_sell_price ?? ""))]);
       setOk(`Saved ${rows.length} register row(s) for ${date}. Stock, Malmunde, Udhar, expenses and reports updated.`);
     } catch (e: any) {
       setErr(e.message || "Could not save rows.");
+    } finally {
+      setBusy(false);
     }
   }
 
-  function saveSingle(e: React.FormEvent) {
+  async function saveSingle(e: React.FormEvent) {
     e.preventDefault();
     if (!db) return;
     setErr(""); setOk("");
     const row: SheetRow = { ...newRow(sFish, sRate), row_type: sType, fish_type_id: sFish, size_label: sSize, qty_kg: sKg, rate_per_kg: sRate, apply_arat: sArat, arat_percent: sAratPct, payment_method: sPay, customer_id: sCust, new_customer_name: sNewCust, expense_category: sCat, description: sDesc, amount_manual: sAmt };
-    const next: DemoDB = JSON.parse(JSON.stringify(db));
+    setBusy(true);
     try {
-      validateAndApplyRow(next, row, 0, date, shopId);
-      persist(next);
-      setSKg(""); setSRate(""); setSDesc(""); setSAmt(""); setSNewCust("");
+      let custId = row.customer_id || "c_walkin";
+      if (((row.row_type === "sale" && row.payment_method === "udhar") || row.row_type === "udhar_payment") && row.new_customer_name.trim()) {
+        const name = row.new_customer_name.trim();
+        const existing = findCustomerByName(db, name);
+        if (existing) throw new Error(existing.is_archived ? `This member already exists but is archived: "${existing.name}". Restore the customer from Customer Udhar instead of adding a duplicate.` : `This member is already added: "${existing.name}". Please select the existing customer instead of creating a duplicate.`);
+        if (mode === "supabase") { const created:any = await insertCustomer({ name, phone: null, address: null, notes: "Added from Register", is_active: true, is_archived: false }); custId = created.id; }
+        else { custId = "__new__"; }
+      }
+      if (mode === "supabase") {
+        const label = "Row 1";
+        const shop = db.shops.find((s:any)=>s.id===shopId);
+        if (!shop) throw new Error("Select a shop at the top.");
+        if (shop.status !== "active") throw new Error("Shop is inactive.");
+        if (row.row_type === "sale") {
+          if (!row.fish_type_id) throw new Error("Select fish variety.");
+          const { kg, rate, base, arat, total } = calcRow(row);
+          if (!(kg>0)) throw new Error("KG must be greater than 0.");
+          const isUdhar = row.payment_method === "udhar";
+          if (isUdhar && (!custId || custId === "c_walkin")) throw new Error("Select/enter a customer for Udhar sale.");
+          const amountPaid = isUdhar ? 0 : total; const due = isUdhar ? total : 0;
+          const status = due <= 0.01 ? "paid" : "unpaid";
+          const saleId = uid(); const costPerKg = avgCostPerKg(db, shopId, row.fish_type_id);
+          await insertSaleBundle({
+            sale: { id: saleId, shop_id: shopId, customer_id: custId || null, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0):0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
+            items: [{ id: uid(), sale_id: saleId, fish_type_id: row.fish_type_id, qty_kg: kg, rate_per_kg: rate, line_total: base, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg*kg, size_label: row.size_label || null }],
+            stockMovements: [{ id: uid(), shop_id: shopId, fish_type_id: row.fish_type_id, movement_type: "sale", qty_kg: kg, unit_cost: costPerKg, movement_date: date, related_sale_id: saleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null, notes: `Register sale${row.apply_arat ? ` +${row.arat_percent}% arat` : ""}` }],
+            payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: custId || null, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
+            due: (isUdhar ? { id: uid(), customer_id: custId, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
+          });
+        } else if (row.row_type === "malmunde") {
+          const kg = Number(row.qty_kg)||0; const rate = Number(row.rate_per_kg)||0; if(!(kg>0)) throw new Error("Malmunde KG must be greater than 0.");
+          await insertMalmunde({ shop_id: shopId, fish_type_id: row.fish_type_id, entry_date: date, size_label: row.size_label || null, qty_kg: kg, rate_per_kg: rate, estimated_value: kg*rate, status: "on_hand", notes: row.description || null });
+        } else if (row.row_type === "expense") {
+          const amt = Number(row.amount_manual)||0; if(!(amt>0)) throw new Error("Expense amount must be greater than 0.");
+          await insertExpense({ shop_id: shopId, category: row.expense_category || "other", amount: amt, expense_date: date, payment_method: (row.payment_method==="udhar"?"cash":row.payment_method)||"cash", description: row.description || row.expense_category, notes: row.description || "" });
+        } else if (row.row_type === "udhar_payment") {
+          const amt = Number(row.amount_manual)||0; if(!(amt>0)) throw new Error("Amount must be greater than 0.");
+          if (!custId || custId === "c_walkin") throw new Error("Select/enter a customer for udhar payment.");
+          await recordUdharPayment({ customer_id: custId, shop_id: shopId, payment_date: date, method: (row.payment_method==="udhar"?"cash":row.payment_method), amount: amt, notes: row.description || "Udhar payment received (Register)" });
+        }
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        const r2 = { ...row };
+        if (r2.new_customer_name.trim()) { const name=r2.new_customer_name.trim(); const ex=findCustomerByName(next,name); if(ex) r2.customer_id=ex.id; }
+        validateAndApplyRow(next, r2, 0, date, shopId);
+        persist(next);
+      }
+      setSKg(""); setSRate(""); setSDesc(""); setSAmt(""); setSNewCust(""); setSSize("");
       setOk("Entry saved.");
     } catch (e: any) { setErr(e.message || "Could not save."); }
+    finally { setBusy(false); }
   }
 
   if (!db) return <div>Loading...</div>;
@@ -254,7 +389,7 @@ export default function RegisterPage() {
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold text-slate-900">Register / Roznamcha</h1>
-        <p className="text-sm text-slate-500">Fast daily paper-register entry. Select date & shop once, add multiple rows, then save all. Saves Sales, Malmunde, Expenses, and Udhar payments with full history.</p>
+        <p className="text-sm text-slate-500">Fast daily paper-register entry. Select date & shop once, add multiple rows, then save all. {mode==='supabase'?<span className="text-emerald-700">Synced via Supabase.</span>:<span className="text-amber-700">Demo/local mode.</span>}</p>
       </div>
 
       {/* top controls */}
@@ -270,16 +405,17 @@ export default function RegisterPage() {
             {activeShops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
-        <div className="flex gap-2 sm:ml-auto">
-          <button onClick={() => setMode("sheet")} className={`px-3 py-2 rounded-lg text-sm border ${mode==='sheet'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Fast Sheet Entry</button>
-          <button onClick={() => setMode("single")} className={`px-3 py-2 rounded-lg text-sm border ${mode==='single'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Single Entry</button>
+        <div className="flex gap-2 sm:ml-auto items-center">
+          <button onClick={() => refresh()} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm border border-slate-300 hover:bg-slate-50"><RefreshCw size={15} className={loading?'animate-spin':''}/>Refresh</button>
+          <button onClick={() => setEntryMode("sheet")} className={`px-3 py-2 rounded-lg text-sm border ${entryMode==='sheet'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Fast Sheet Entry</button>
+          <button onClick={() => setEntryMode("single")} className={`px-3 py-2 rounded-lg text-sm border ${entryMode==='single'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Single Entry</button>
         </div>
       </div>
 
       {err && <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded p-2.5">{err}</div>}
       {ok && <div className="text-sm text-emerald-700 bg-emerald-50 border border-emerald-100 rounded p-2.5">{ok}</div>}
 
-      {mode === "sheet" && (
+      {entryMode === "sheet" && (
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
           <div className="px-5 py-4 border-b border-slate-100 flex items-center justify-between gap-3">
             <div>
@@ -288,7 +424,7 @@ export default function RegisterPage() {
             </div>
             <div className="flex gap-2">
               <button onClick={addRow} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50"><Plus size={16}/>Add Row</button>
-              <button onClick={saveAllRows} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium"><Save size={16}/>Save All Register Entries</button>
+              <button onClick={saveAllRows} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium disabled:opacity-60"><Save size={16}/>{busy?"Saving...":"Save All Register Entries"}</button>
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -387,12 +523,12 @@ export default function RegisterPage() {
           </div>
           <div className="px-5 py-3 border-t border-slate-100 flex items-center justify-between gap-3 bg-slate-50/50">
             <div className="text-xs text-slate-500">Rows: {rows.length}. Sales deduct actual KG from stock. Malmunde is recorded as leftover (no double-count). Udhar updates customer khata.</div>
-            <button onClick={saveAllRows} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium"><Save size={16}/>Save All Register Entries</button>
+            <button onClick={saveAllRows} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium disabled:opacity-60"><Save size={16}/>{busy?"Saving...":"Save All Register Entries"}</button>
           </div>
         </div>
       )}
 
-      {mode === "single" && (
+      {entryMode === "single" && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <h2 className="font-semibold text-slate-800 mb-3">Single Entry</h2>
           <form onSubmit={saveSingle} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 items-end">
@@ -408,7 +544,7 @@ export default function RegisterPage() {
             {(sType==="expense" || sType==="udhar_payment") && <div><label className={labelCls}>Amount (Rs.)</label><input type="number" step="0.01" value={sAmt} onChange={e=>setSAmt(e.target.value)} className={inputCls}/></div>}
             {(sType==="expense" || sType==="udhar_payment") && <div><label className={labelCls}>Payment Method</label><select value={sPay} onChange={e=>setSPay(e.target.value)} className={inputCls}><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option></select></div>}
             <div className="sm:col-span-2"><label className={labelCls}>Description / Note</label><input value={sDesc} onChange={e=>setSDesc(e.target.value)} className={inputCls} placeholder="Optional note"/></div>
-            <div><button type="submit" className="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded-lg text-sm font-medium w-full">Save Entry</button></div>
+            <div><button type="submit" disabled={busy} className="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded-lg text-sm font-medium w-full disabled:opacity-60">{busy?"Saving...":"Save Entry"}</button></div>
           </form>
           {sType==="sale" && (()=>{ const base=(Number(sKg)||0)*(Number(sRate)||0); const ar=sArat?base*((Number(sAratPct)||0)/100):0; return <div className="mt-3 text-sm text-slate-700 bg-slate-50 border rounded-lg p-3">Base: <strong>{formatPKR(base)}</strong> • +Arat: <strong className="text-amber-700">{formatPKR(ar)}</strong> • Final: <strong>{formatPKR(base+ar)}</strong></div>; })()}
         </div>

@@ -1,9 +1,10 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { loadDemo, saveDemo, uid, beopariBalance, totalBeopariPayable } from "@/lib/store";
+import { getMode, loadDb, insertBeopariSupplier, insertBeopariEntry } from "@/lib/db";
+import { saveDemo, uid, beopariBalance, totalBeopariPayable } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
-import { Plus, X, History } from "lucide-react";
+import { Plus, X, History, RefreshCw } from "lucide-react";
 
 type Tab = "maal" | "payment";
 
@@ -33,12 +34,16 @@ export default function BeopariPage() {
   const activeShops = useMemo(() => db?.shops.filter((s: any) => s.status === "active") || [], [db]);
   const fishTypes = useMemo(() => db?.fish_types.filter((f: any) => f.is_active) || [], [db]);
 
-  function addSupplier(e: React.FormEvent) {
+  async function addSupplier(e: React.FormEvent) {
     e.preventDefault(); if (!db) return; setErr("");
     if (!name.trim()) return setErr("Beopari / supplier name is required.");
-    const next = { ...db };
-    next.beopari_suppliers.push({ id: uid(), name: name.trim(), phone: phone.trim() || null, city: city.trim() || null, notes: notes.trim() || null, is_active: true, created_at: new Date().toISOString() } as any);
-    persist(next); setShowAdd(false); setName(""); setPhone(""); setCity(""); setNotes("");
+    setBusy(true);
+    try {
+      const row:any = { id: uid(), name: name.trim(), phone: phone.trim() || null, city: city.trim() || null, notes: notes.trim() || null, is_active: true };
+      if (mode === "supabase") { await insertBeopariSupplier(row); await refresh(); }
+      else { const next = { ...db }; next.beopari_suppliers.push({ ...row, created_at: new Date().toISOString() } as any); persist(next); }
+      setShowAdd(false); setName(""); setPhone(""); setCity(""); setNotes("");
+    } catch(e:any){ setErr(e?.message||"Failed"); } finally { setBusy(false); }
   }
 
   function openEntry(tab: Tab, beopariId?: string) {
@@ -50,7 +55,7 @@ export default function BeopariPage() {
     setShowEntry(true);
   }
 
-  function saveMaal(e: React.FormEvent) {
+  async function saveMaal(e: React.FormEvent) {
     e.preventDefault(); if (!db) return; setErr("");
     if (!mBeopari) return setErr("Select a Beopari / supplier.");
     if (!mShop) return setErr("Select a shop.");
@@ -58,12 +63,16 @@ export default function BeopariPage() {
     const kg = Number(mKg); const rate = Number(mRate); const peti = Number(mPeti) || 0;
     if (!(kg > 0)) return setErr("Total KG must be greater than 0.");
     if (rate < 0) return setErr("Rate cannot be negative.");
-    const next = { ...db };
-    next.beopari_entries.push({ id: uid(), entry_type: "maal", beopari_id: mBeopari, shop_id: mShop, fish_type_id: mFish, date: mDate, peti_count: peti, qty_kg: kg, rate_per_kg: rate, total_amount: kg * rate, amount: kg * rate, notes: mNotes || null, created_at: new Date().toISOString() } as any);
-    persist(next); setShowEntry(false); setSelected(mBeopari);
+    setBusy(true);
+    try {
+      const row:any = { id: uid(), entry_type: "maal", beopari_id: mBeopari, shop_id: mShop, fish_type_id: mFish, date: mDate, peti_count: peti, qty_kg: kg, rate_per_kg: rate, total_amount: kg * rate, amount: kg * rate, notes: mNotes || null, payment_method: null };
+      if (mode === "supabase") { await insertBeopariEntry(row); await refresh(); }
+      else { const next = { ...db }; next.beopari_entries.push({ ...row, created_at: new Date().toISOString() } as any); persist(next); }
+      setShowEntry(false); setSelected(mBeopari);
+    } catch(e:any){ setErr(e?.message||"Failed (run migration 005 for Supabase beopari tables)"); } finally { setBusy(false); }
   }
 
-  function savePayment(e: React.FormEvent) {
+  async function savePayment(e: React.FormEvent) {
     e.preventDefault(); if (!db) return; setErr("");
     if (!pBeopari) return setErr("Select a Beopari / supplier.");
     if (!pShop) return setErr("Select a shop.");
@@ -71,9 +80,13 @@ export default function BeopariPage() {
     if (!(amt > 0)) return setErr("Amount paid must be greater than 0.");
     const bal = beopariBalance(db, pBeopari).balance;
     if (amt > bal + 0.01) return setErr(`Amount is more than remaining payable (${formatPKR(bal)}).`);
-    const next = { ...db };
-    next.beopari_entries.push({ id: uid(), entry_type: "payment", beopari_id: pBeopari, shop_id: pShop, fish_type_id: null, date: pDate, peti_count: 0, qty_kg: 0, rate_per_kg: 0, total_amount: 0, amount: amt, payment_method: pMethod, notes: pNotes || null, created_at: new Date().toISOString() } as any);
-    persist(next); setShowEntry(false); setSelected(pBeopari);
+    setBusy(true);
+    try {
+      const row:any = { id: uid(), entry_type: "payment", beopari_id: pBeopari, shop_id: pShop, fish_type_id: null, date: pDate, peti_count: 0, qty_kg: 0, rate_per_kg: 0, total_amount: 0, amount: amt, payment_method: pMethod, notes: pNotes || null };
+      if (mode === "supabase") { await insertBeopariEntry(row); await refresh(); }
+      else { const next = { ...db }; next.beopari_entries.push({ ...row, created_at: new Date().toISOString() } as any); persist(next); }
+      setShowEntry(false); setSelected(pBeopari);
+    } catch(e:any){ setErr(e?.message||"Failed (run migration 005 for Supabase beopari tables)"); } finally { setBusy(false); }
   }
 
   const rows = useMemo(() => {
@@ -107,9 +120,10 @@ export default function BeopariPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Beopari / Supplier Khata</h1>
-          <p className="text-sm text-slate-500">Separate supplier/mandi ledger. Completely independent from Customer Udhar.</p>
+          <p className="text-sm text-slate-500">Separate supplier/mandi ledger. Completely independent from Customer Udhar. {mode==='supabase'?<span className="text-emerald-700">Synced via Supabase (requires migration 005).</span>:<span className="text-amber-700">Demo/local mode.</span>}</p>
         </div>
         <div className="flex gap-2">
+          <button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button>
           <button onClick={() => setShowAdd(true)} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />Add Beopari</button>
           <button onClick={() => openEntry("maal")} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />Maal / Payment Entry</button>
         </div>
@@ -131,7 +145,7 @@ export default function BeopariPage() {
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Phone (optional)</label><input value={phone} onChange={e => setPhone(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" placeholder="03xx..." /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">City / Mandi</label><input value={city} onChange={e => setCity(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Notes</label><input value={notes} onChange={e => setNotes(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
-            <div className="sm:col-span-4 flex gap-2"><button type="submit" className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Save Beopari</button><button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 rounded-lg text-sm border border-slate-300">Cancel</button></div>
+            <div className="sm:col-span-4 flex gap-2"><button type="submit" disabled={busy} className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60">{busy?"Saving...":"Save Beopari"}</button><button type="button" onClick={() => setShowAdd(false)} className="px-4 py-2 rounded-lg text-sm border border-slate-300">Cancel</button></div>
           </form>
         </div>
       )}
@@ -154,7 +168,7 @@ export default function BeopariPage() {
               <div><label className="block text-sm font-medium text-slate-700 mb-1">Rate per KG (Rs.) *</label><input type="number" step="0.01" min="0" value={mRate} onChange={e => setMRate(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
               <div><label className="block text-sm font-medium text-slate-700 mb-1">Total Payable</label><div className="w-full border rounded-lg px-3 py-2 text-sm bg-slate-50 font-medium">{formatPKR((Number(mKg) || 0) * (Number(mRate) || 0))}</div></div>
               <div className="sm:col-span-3 lg:col-span-4"><label className="block text-sm font-medium text-slate-700 mb-1">Notes</label><input value={mNotes} onChange={e => setMNotes(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" placeholder="chalan no / details" /></div>
-              <div className="sm:col-span-3 lg:col-span-4 flex gap-2"><button type="submit" className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Save Maal / Chalan</button></div>
+              <div className="sm:col-span-3 lg:col-span-4 flex gap-2"><button type="submit" disabled={busy} className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60">{busy?"Saving...":"Save Maal / Chalan"}</button></div>
             </form>
           ) : (
             <form onSubmit={savePayment} className="grid grid-cols-1 sm:grid-cols-3 lg:grid-cols-4 gap-4">
@@ -165,7 +179,7 @@ export default function BeopariPage() {
               <div><label className="block text-sm font-medium text-slate-700 mb-1">Payment Method</label><select value={pMethod} onChange={e => setPMethod(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option></select></div>
               <div className="sm:col-span-2"><label className="block text-sm font-medium text-slate-700 mb-1">Note (optional)</label><input value={pNotes} onChange={e => setPNotes(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
               {pBeopari && <div className="text-sm text-slate-600 flex items-end">Remaining payable: <span className="font-semibold text-amber-700 ml-1">{formatPKR(beopariBalance(db, pBeopari).balance)}</span></div>}
-              <div className="sm:col-span-3 lg:col-span-4 flex gap-2"><button type="submit" className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium">Save Payment</button></div>
+              <div className="sm:col-span-3 lg:col-span-4 flex gap-2"><button type="submit" disabled={busy} className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60">{busy?"Saving...":"Save Payment"}</button></div>
             </form>
           )}
         </div>

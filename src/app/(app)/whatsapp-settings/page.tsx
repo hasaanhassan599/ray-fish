@@ -1,8 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import { loadDb } from "@/lib/db";
 import {
-  loadDemo,
   calcProfitForRange,
   paymentsByMethod,
   totalOutstandingUdhar,
@@ -12,6 +12,7 @@ import {
   defaultUdharWaParts,
   buildUdharWhatsAppMessage,
 } from "@/lib/store";
+import type { DemoDB } from "@/lib/store";
 import type { AppSettings, UdharWaParts } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 
@@ -213,8 +214,8 @@ export default function WhatsAppSettingsPage() {
     setTemplateMsg("Template reset to default and saved.");
   }
 
-  function buildMessage() {
-    const db = loadDemo();
+  async function buildMessage() {
+    const db: DemoDB = await loadDb();
     const s = loadSettings();
     const date = todayISO();
     const shopLines = db.shops
@@ -236,12 +237,12 @@ export default function WhatsAppSettingsPage() {
     return `${biz} - DAILY REPORT\n\nDate: ${date}\n\nSHOP-WISE SALES:\n${shopLines}\n\nTOTAL SALES: ${formatPKR(p.revenue + p.arat)}\n\nTOTAL EXPENSES: ${formatPKR(p.expenseTotal)}\n\nFISH COST: ${formatPKR(p.cogs)}\n\nNET PROFIT/LOSS: ${formatPKR(p.net)}\n\nCUSTOMER UDHAR: ${formatPKR(udhar)}\n\nPAYMENTS RECEIVED:\nCash: ${formatPKR(pm.cash)}\nJazzCash: ${formatPKR(pm.jazzcash)}\nEasypaisa: ${formatPKR(pm.easypaisa)}\nBank: ${formatPKR(pm.bank_transfer)}\n\nREMAINING COMBINED STOCK:\n${stockLines}`;
   }
 
-  function generatePreview() {
-    setMsg(buildMessage());
+  async function generatePreview() {
+    setMsg(await buildMessage());
   }
 
   async function copyMessage() {
-    const m = msg || buildMessage();
+    const m = msg || await buildMessage();
     await navigator.clipboard.writeText(m);
     setMsg(m);
     alert("Report copied to clipboard.");
@@ -388,7 +389,7 @@ export default function WhatsAppSettingsPage() {
           </div>
         </div>
         <p className="text-xs text-slate-500">
-          This uses the report format from your current data. In demo mode it uses local demo data; in Supabase mode the n8n workflows should query Supabase.
+          This uses the report format from your current data. In demo mode it uses local demo data; in Supabase mode it reads the synced Supabase data.
         </p>
         <textarea
           value={msg}

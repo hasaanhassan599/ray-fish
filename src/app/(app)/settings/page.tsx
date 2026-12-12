@@ -1,7 +1,8 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useState } from 'react';
-import { getMode, resetDemo, loadDemo, saveDemo, loadSettings, saveSettings, defaultSettings } from '@/lib/store';
+import { getMode, loadDb, updateShop } from '@/lib/db';
+import { resetDemo, loadDemo, saveDemo, loadSettings, saveSettings, defaultSettings } from '@/lib/store';
 import type { DemoDB, AppSettings } from '@/lib/store';
 import { isSupabaseConfigured } from '@/lib/supabase-browser';
 import BrandLogo from '@/components/BrandLogo';
@@ -18,10 +19,7 @@ export default function SettingsPage() {
 
   useEffect(() => {
     setSettings(loadSettings());
-    const d = loadDemo();
-    setDb(d);
-    setShop97(d.shops[0]?.name || 'Shop 97');
-    setShop98(d.shops[1]?.name || 'Shop 98');
+    (async () => { try { const d = await loadDb(); setDb(d); setShop97(d.shops[0]?.name || 'Shop 97'); setShop98(d.shops[1]?.name || 'Shop 98'); } catch { const d = loadDemo(); setDb(d); setShop97(d.shops[0]?.name || 'Shop 97'); setShop98(d.shops[1]?.name || 'Shop 98'); } })();
   }, []);
 
   function handleResetDemo() {
@@ -50,20 +48,34 @@ export default function SettingsPage() {
     reader.readAsDataURL(file);
   }
 
-  function saveAll(e: React.FormEvent) {
+  async function saveAll(e: React.FormEvent) {
     e.preventDefault();
     setErr(''); setMsg('');
     const name = settings.businessName.trim() || 'Ray International Fish Trader';
     saveSettings({ ...settings, businessName: name });
     if (db) {
       const next: DemoDB = JSON.parse(JSON.stringify(db));
-      if (next.shops[0]) next.shops[0].name = shop97.trim() || next.shops[0].name;
-      if (next.shops[1]) next.shops[1].name = shop98.trim() || next.shops[1].name;
-      saveDemo(next);
-      setDb(next);
+      const n1 = shop97.trim() || next.shops[0]?.name || 'Shop 97';
+      const n2 = shop98.trim() || next.shops[1]?.name || 'Shop 98';
+      try {
+        if (mode === 'supabase') {
+          if (next.shops[0]?.id) await updateShop(next.shops[0].id, { name: n1 });
+          if (next.shops[1]?.id) await updateShop(next.shops[1].id, { name: n2 });
+          const fresh = await loadDb(); setDb(fresh);
+        } else {
+          if (next.shops[0]) next.shops[0].name = n1;
+          if (next.shops[1]) next.shops[1].name = n2;
+          saveDemo(next); setDb(next);
+        }
+        setSettings(loadSettings());
+        setMsg('Business & profile settings saved. Changes are live across the app.');
+      } catch (e:any) {
+        setErr(e?.message || 'Failed to save shop names.');
+      }
+    } else {
+      setSettings(loadSettings());
+      setMsg('Business & profile settings saved.');
     }
-    setSettings(loadSettings());
-    setMsg('Business & profile settings saved. Changes are live across the app.');
   }
 
   return (

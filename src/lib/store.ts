@@ -241,7 +241,10 @@ export function loadDemo(): DemoDB {
 }
 export function saveDemo(db: DemoDB) { if (typeof window !== 'undefined') localStorage.setItem(DEMO_KEY, JSON.stringify(db)); }
 export function resetDemo() { if (typeof window !== 'undefined') { localStorage.removeItem(DEMO_KEY); } }
-export function uid() { return 'id_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4); }
+export function uid() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') return crypto.randomUUID();
+  return 'id_' + Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
 
 export function getMode() {
   return isSupabaseConfigured() ? 'supabase' : 'demo';

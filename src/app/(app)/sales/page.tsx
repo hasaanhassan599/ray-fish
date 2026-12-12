@@ -1,19 +1,23 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useMemo, useState } from "react";
-import { loadDemo, saveDemo, uid, avgCostPerKg, waLink, normalizeWaPhone, loadSettings } from "@/lib/store";
+import { getMode, loadDb, insertSaleBundle } from "@/lib/db";
+import { saveDemo, uid, avgCostPerKg, waLink, normalizeWaPhone, loadSettings } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 import { PAYMENT_METHODS } from "@/lib/types";
-import { Plus, Trash2, X, Printer } from "lucide-react";
+import { Plus, Trash2, X, Printer, RefreshCw } from "lucide-react";
 
 type Line = { fish_type_id: string; qty_kg: string; rate_per_kg: string };
 type PayLine = { method: string; amount: string; reference: string };
 
 export default function SalesPage() {
   const [db, setDb] = useState<DemoDB | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [err, setErr] = useState("");
+  const mode = getMode();
   const [filterDate, setFilterDate] = useState("");
   const [filterFrom, setFilterFrom] = useState("");
   const [filterTo, setFilterTo] = useState("");
@@ -31,7 +35,8 @@ export default function SalesPage() {
   const [lines, setLines] = useState<Line[]>([{ fish_type_id: "", qty_kg: "", rate_per_kg: "" }]);
   const [payments, setPayments] = useState<PayLine[]>([{ method: "cash", amount: "", reference: "" }]);
 
-  useEffect(() => { setDb(loadDemo()); }, []);
+  async function refresh(){ setLoading(true); try { setDb(await loadDb()); setErr(""); } catch(e:any){ setErr(e?.message||"Failed to load"); } finally { setLoading(false); } }
+  useEffect(() => { refresh(); }, []);
   function persist(next: DemoDB) { setDb({ ...next }); saveDemo(next); }
 
   const activeShops = useMemo(() => db?.shops.filter((s: any) => s.status === "active") || [], [db]);
@@ -119,7 +124,7 @@ export default function SalesPage() {
     navigator.clipboard.writeText(text).then(() => alert("No number entered. Receipt message copied to clipboard."));
   }
 
-  function saveSale(e: React.FormEvent) {
+  async function saveSale(e: React.FormEvent) {
     e.preventDefault();
     if (!db) return;
     setErr("");
@@ -139,72 +144,66 @@ export default function SalesPage() {
     const due = Math.max(0, totals.total - totals.paid);
     const status = due <= 0.01 ? "paid" : (totals.paid > 0 ? "partial" : "unpaid");
     const saleId = uid();
-    const next: DemoDB = JSON.parse(JSON.stringify(db));
-
-    const sale: any = {
-      id: saleId,
-      shop_id: shopId,
-      customer_id: customerId || null,
-      staff_id: staffId || null,
-      sale_date: saleDate,
-      subtotal: totals.base,
-      base_amount: totals.base,
-      arat_enabled: applyArat,
-      arat_percent: applyArat ? Number(aratPercent) || 0 : 0,
-      arat_amount: totals.aratAmount,
-      discount: 0,
-      total_amount: totals.total, // FINAL billed total (includes +10% arat)
-      amount_paid: totals.paid,
-      amount_due: due,
-      payment_status: status,
-      notes,
-      created_at: new Date().toISOString(),
-    };
-    next.sales.push(sale);
-
-    for (const l of cleanLines) {
-      const costPerKg = avgCostPerKg(db, shopId, l.fish_type_id);
-      next.sale_items.push({
-        id: uid(),
-        sale_id: saleId,
-        fish_type_id: l.fish_type_id,
-        qty_kg: l.qty, // actual sold weight deducted from stock
-        rate_per_kg: l.rate,
-        line_total: l.qty * l.rate, // base line amount
-        cost_per_kg_at_sale: costPerKg,
-        cost_total: costPerKg * l.qty,
-        created_at: new Date().toISOString(),
-      } as any);
-      next.stock_movements.push({
-        id: uid(),
+    setBusy(true);
+    try {
+      const sale: any = {
+        id: saleId,
         shop_id: shopId,
-        fish_type_id: l.fish_type_id,
-        movement_type: "sale",
-        qty_kg: l.qty, // deduct only actual sold KG
-        unit_cost: costPerKg,
-        movement_date: saleDate,
-        related_sale_id: saleId,
-        related_purchase_id: null,
-        transfer_ref: null,
-        related_shop_id: null,
-        notes: `Sale ${saleId.slice(0, 8)}${applyArat ? ` (Arat +${aratPercent}%)` : ""}`,
-      } as any);
-    }
+        customer_id: customerId || null,
+        staff_id: staffId || null,
+        sale_date: saleDate,
+        subtotal: totals.base,
+        base_amount: totals.base,
+        arat_enabled: applyArat,
+        arat_percent: applyArat ? Number(aratPercent) || 0 : 0,
+        arat_amount: totals.aratAmount,
+        discount: 0,
+        total_amount: totals.total, // FINAL billed total (includes +10% arat)
+        amount_paid: totals.paid,
+        amount_due: due,
+        payment_status: status,
+        notes: notes || null,
+      };
+      const itemRows: any[] = [];
+      const moveRows: any[] = [];
+      for (const l of cleanLines) {
+        const costPerKg = avgCostPerKg(db, shopId, l.fish_type_id);
+        itemRows.push({
+          id: uid(), sale_id: saleId, fish_type_id: l.fish_type_id, qty_kg: l.qty, rate_per_kg: l.rate,
+          line_total: l.qty * l.rate, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg * l.qty, size_label: null,
+        });
+        moveRows.push({
+          id: uid(), shop_id: shopId, fish_type_id: l.fish_type_id, movement_type: "sale", qty_kg: l.qty, unit_cost: costPerKg,
+          movement_date: saleDate, related_sale_id: saleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null,
+          notes: `Sale ${saleId.slice(0, 8)}${applyArat ? ` (Arat +${aratPercent}%)` : ""}`,
+        });
+      }
+      const payRows: any[] = [];
+      for (const p of payments) {
+        const amt = Number(p.amount) || 0;
+        if (amt <= 0 || p.method === "udhar") continue;
+        payRows.push({ id: uid(), sale_id: saleId, customer_id: customerId || null, shop_id: shopId, payment_date: saleDate, method: p.method, amount: amt, reference: p.reference || null, notes: null });
+      }
+      const dueRow = due > 0.01 ? { id: uid(), customer_id: (customerId || "c_walkin"), sale_id: saleId, shop_id: shopId, original_due: due, amount_paid: 0, balance_due: due, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null;
 
-    for (const p of payments) {
-      const amt = Number(p.amount) || 0;
-      if (amt <= 0) continue;
-      if (p.method === "udhar") continue; // udhar is due, not received cash
-      next.payments.push({ id: uid(), sale_id: saleId, customer_id: customerId || null, shop_id: shopId, payment_date: saleDate, method: p.method, amount: amt, reference: p.reference || null, notes: null, created_at: new Date().toISOString() } as any);
+      if (mode === "supabase") {
+        await insertSaleBundle({ sale, items: itemRows, stockMovements: moveRows, payments: payRows, due: dueRow });
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        next.sales.push({ ...sale, created_at: new Date().toISOString() } as any);
+        for (const it of itemRows) next.sale_items.push({ ...it, created_at: new Date().toISOString() } as any);
+        for (const mv of moveRows) next.stock_movements.push({ ...mv, created_at: new Date().toISOString() } as any);
+        for (const pr of payRows) next.payments.push({ ...pr, created_at: new Date().toISOString() } as any);
+        if (dueRow) next.customer_dues.push({ ...dueRow, created_at: new Date().toISOString() } as any);
+        persist(next);
+      }
+      setShowForm(false);
+    } catch (e: any) {
+      setErr(e?.message || "Could not save sale.");
+    } finally {
+      setBusy(false);
     }
-
-    if (due > 0.01) {
-      const custId = customerId || "c_walkin";
-      next.customer_dues.push({ id: uid(), customer_id: custId, sale_id: saleId, shop_id: shopId, original_due: due, amount_paid: 0, balance_due: due, status: "open", opened_at: new Date().toISOString(), closed_at: null, created_at: new Date().toISOString() } as any);
-    }
-
-    persist(next);
-    setShowForm(false);
   }
 
   const sales = useMemo(() => !db ? [] : db.sales
@@ -247,7 +246,7 @@ export default function SalesPage() {
           <h1 className="text-2xl font-bold text-slate-900">Sales</h1>
           <p className="text-sm text-slate-500">Record fish sales (KG × rate). Optional +10% wholesale/arat is added to billed total. Stock deducts actual KG only. Full history saved below.</p>
         </div>
-        <button onClick={openNew} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />New Sale</button>
+        <div className="flex gap-2"><button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button><button onClick={openNew} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />New Sale</button></div>
       </div>
 
       {showForm && (
@@ -279,7 +278,7 @@ export default function SalesPage() {
               <div>
                 <label className="block text-sm font-medium text-slate-700 mb-1">Customer (optional)</label>
                 <select value={customerId} onChange={e => setCustomerId(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                  {db.customers.filter((c: any) => c.is_active && !(c as any).is_archived).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ""}</option>)}
+                  {db.customers.filter((c: any) => c.is_active && !c.is_archived && !(c as any).is_archived).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ""}</option>)}
                 </select>
               </div>
             </div>
@@ -384,7 +383,7 @@ export default function SalesPage() {
 
             {err && <div className="text-sm text-red-600 bg-red-50 border border-red-100 rounded p-2.5">{err}</div>}
             <div className="flex gap-2">
-              <button type="submit" className="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium">Save Sale</button>
+              <button type="submit" disabled={busy} className="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium disabled:opacity-60">{busy?'Saving...':'Save Sale'}</button>
               <button type="button" onClick={() => setShowForm(false)} className="px-4 py-2.5 rounded-lg text-sm border border-slate-300 hover:bg-slate-50">Cancel</button>
             </div>
           </form>

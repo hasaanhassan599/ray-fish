@@ -1,6 +1,7 @@
 ﻿"use client";
 import { useEffect, useMemo, useState } from "react";
-import { loadDemo, calcProfitForRange, totalPaymentsReceived, totalOutstandingUdhar, customerBalance, combinedStockForFish, stockForShopFish } from "@/lib/store";
+import { getMode, loadDb } from "@/lib/db";
+import { calcProfitForRange, totalPaymentsReceived, totalOutstandingUdhar, customerBalance, combinedStockForFish, stockForShopFish } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 
