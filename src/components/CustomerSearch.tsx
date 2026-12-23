@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Search, X } from "lucide-react";
+import { getMode, isUuid } from "@/lib/db";
 
 type Customer = { id: string; name: string; phone?: string | null; is_active?: boolean; is_archived?: boolean };
 
@@ -33,11 +34,18 @@ export default function CustomerSearch({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listId = useId();
 
+  const dbMode = getMode();
   const selectedLabel = selected
     ? `${selected.name}${selected.phone ? ` (${selected.phone})` : ""}`
-    : value === "c_walkin" && allowWalkIn
+    : allowWalkIn && (value === "c_walkin" || (dbMode === "supabase" && !value))
       ? "Walk-in Customer"
       : "";
+
+  // Supabase customer_id is a UUID: walk-in / empty / non-UUID becomes "" (stored as null).
+  // Demo mode keeps the local "c_walkin" placeholder working unchanged.
+  function emit(id: string) {
+    onChange(dbMode === "supabase" ? (isUuid(id) ? id.trim().toLowerCase() : "") : id);
+  }
 
   useEffect(() => {
     if (!open) setQ(selectedLabel);
@@ -76,7 +84,7 @@ export default function CustomerSearch({
       setOpen(false);
       return;
     }
-    onChange(opt.id);
+    emit(opt.id);
     setQ(opt.label);
     setOpen(false);
   }
@@ -104,7 +112,7 @@ export default function CustomerSearch({
           aria-expanded={open}
           aria-autocomplete="list"
           value={open ? q : selectedLabel}
-          onChange={(e) => { setQ(e.target.value); setHi(0); setOpen(true); if (!e.target.value && allowWalkIn) onChange("c_walkin"); }}
+          onChange={(e) => { setQ(e.target.value); setHi(0); setOpen(true); if (!e.target.value && allowWalkIn) emit("c_walkin"); }}
           onFocus={() => { setOpen(true); setQ(""); setHi(0); }}
           onKeyDown={onKeyDown}
           disabled={disabled}
@@ -117,7 +125,7 @@ export default function CustomerSearch({
             type="button"
             aria-label="Clear customer"
             onMouseDown={(e) => e.preventDefault()}
-            onClick={() => { onChange(""); setQ(""); setOpen(true); inputRef.current?.focus(); }}
+            onClick={() => { emit(""); setQ(""); setOpen(true); inputRef.current?.focus(); }}
             className="absolute right-2 top-2 p-1 rounded text-slate-400 hover:text-slate-700 hover:bg-slate-100"
           >
             <X size={15} />
@@ -130,7 +138,7 @@ export default function CustomerSearch({
             <button
               type="button"
               role="option"
-              aria-selected={value === opt.id}
+              aria-selected={value === opt.id || (Boolean(opt.isWalkIn) && dbMode === "supabase" && !value)}
               key={opt.id}
               onMouseDown={(e) => e.preventDefault()}
               onMouseEnter={() => setHi(idx)}

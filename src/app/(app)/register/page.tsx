@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment, updateExpense, updateMalmunde, updateSale, updateSaleItem, updateStockMovement, reapplyUdharPayment, insertStockMovement, updateCustomerDue, recomputeDuesForCustomers } from "@/lib/db";
+import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment, updateExpense, updateMalmunde, updateSale, updateSaleItem, updateStockMovement, reapplyUdharPayment, insertStockMovement, updateCustomerDue, recomputeDuesForCustomers, customerIdForSupabase } from "@/lib/db";
 import { saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName, recomputeDuesDemo } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
@@ -225,17 +225,19 @@ export default function RegisterPage() {
             if (rate < 0) throw new Error(`${label}: rate cannot be negative.`);
             const isUdhar = row.payment_method === "udhar";
             if (isUdhar && (!custId || custId === "c_walkin")) throw new Error(`${label}: select/enter a customer for Udhar sale.`);
+            const supaCust = customerIdForSupabase(custId);
+            if (isUdhar && !supaCust) throw new Error(`${label}: select/enter a valid customer for Udhar sale.`);
             const amountPaid = isUdhar ? 0 : total;
             const due = isUdhar ? total : 0;
             const status = due <= 0.01 ? "paid" : (amountPaid>0?"partial":"unpaid");
             const saleId = uid();
             const costPerKg = avgCostPerKg(db, shopId, row.fish_type_id);
             await insertSaleBundle({
-              sale: { id: saleId, shop_id: shopId, customer_id: custId || null, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0) : 0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
+              sale: { id: saleId, shop_id: shopId, customer_id: supaCust, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0) : 0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
               items: [{ id: uid(), sale_id: saleId, fish_type_id: row.fish_type_id, qty_kg: kg, rate_per_kg: rate, line_total: base, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg*kg, size_label: row.size_label || null }],
               stockMovements: [{ id: uid(), shop_id: shopId, fish_type_id: row.fish_type_id, movement_type: "sale", qty_kg: kg, unit_cost: costPerKg, movement_date: date, related_sale_id: saleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null, notes: `Register sale${row.size_label ? ` (${row.size_label})` : ""}${row.apply_arat ? ` +${row.arat_percent}% arat` : ""}` }],
-              payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: custId || null, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
-              due: (isUdhar ? { id: uid(), customer_id: custId, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
+              payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: supaCust, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
+              due: (isUdhar ? { id: uid(), customer_id: supaCust, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
             });
           } else if (row.row_type === "malmunde") {
             if (!row.fish_type_id) throw new Error(`${label}: select fish variety for Malmunde.`);
@@ -304,15 +306,17 @@ export default function RegisterPage() {
           if (!(kg>0)) throw new Error("KG must be greater than 0.");
           const isUdhar = row.payment_method === "udhar";
           if (isUdhar && (!custId || custId === "c_walkin")) throw new Error("Select/enter a customer for Udhar sale.");
+          const supaCust = customerIdForSupabase(custId);
+          if (isUdhar && !supaCust) throw new Error("Select/enter a valid customer for Udhar sale.");
           const amountPaid = isUdhar ? 0 : total; const due = isUdhar ? total : 0;
           const status = due <= 0.01 ? "paid" : "unpaid";
           const saleId = uid(); const costPerKg = avgCostPerKg(db, shopId, row.fish_type_id);
           await insertSaleBundle({
-            sale: { id: saleId, shop_id: shopId, customer_id: custId || null, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0):0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
+            sale: { id: saleId, shop_id: shopId, customer_id: supaCust, staff_id: null, sale_date: date, subtotal: base, base_amount: base, arat_enabled: row.apply_arat, arat_percent: row.apply_arat ? (Number(row.arat_percent)||0):0, arat_amount: arat, discount: 0, total_amount: total, amount_paid: amountPaid, amount_due: due, payment_status: status, notes: row.description || (row.size_label ? `Size: ${row.size_label}` : null) },
             items: [{ id: uid(), sale_id: saleId, fish_type_id: row.fish_type_id, qty_kg: kg, rate_per_kg: rate, line_total: base, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg*kg, size_label: row.size_label || null }],
             stockMovements: [{ id: uid(), shop_id: shopId, fish_type_id: row.fish_type_id, movement_type: "sale", qty_kg: kg, unit_cost: costPerKg, movement_date: date, related_sale_id: saleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null, notes: `Register sale${row.apply_arat ? ` +${row.arat_percent}% arat` : ""}` }],
-            payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: custId || null, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
-            due: (isUdhar ? { id: uid(), customer_id: custId, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
+            payments: (!isUdhar ? [{ id: uid(), sale_id: saleId, customer_id: supaCust, shop_id: shopId, payment_date: date, method: row.payment_method, amount: total, reference: null, notes: "Register sale" }] : []),
+            due: (isUdhar ? { id: uid(), customer_id: supaCust, sale_id: saleId, shop_id: shopId, original_due: total, amount_paid: 0, balance_due: total, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null),
           });
         } else if (row.row_type === "malmunde") {
           const kg = Number(row.qty_kg)||0; const rate = Number(row.rate_per_kg)||0; if(!(kg>0)) throw new Error("Malmunde KG must be greater than 0.");
@@ -450,14 +454,15 @@ export default function RegisterPage() {
         }
         const salePatch:any = { sale_date:eDate, shop_id:eShop, customer_id:eCust||null, subtotal:base, base_amount:base, arat_enabled:eArat, arat_percent:eArat?Number(eAratPct||0):0, arat_amount:arat, total_amount:total, amount_paid:newInitialPaid, amount_due:newDue, payment_status:newStatus, notes:eDesc||null };
         if (mode === "supabase") {
-          await updateSale(edit.id, salePatch);
+          const supaCust = customerIdForSupabase(eCust);
+          await updateSale(edit.id, { ...salePatch, customer_id: supaCust });
           if (it) await updateSaleItem(it.id, { fish_type_id:eFish, qty_kg:kg, rate_per_kg:rate, line_total:kg*rate, cost_total:costPerKg*kg, size_label:eSize||null });
           const moves:any[] = db.stock_movements.filter((x:any)=>x.related_sale_id===edit.id);
           if (moves.length) {
             for (let i=0;i<moves.length;i++) await updateStockMovement(moves[i].id, { shop_id:eShop, movement_date:eDate, qty_kg: i===0 ? kg : Number(moves[i].qty_kg||0), fish_type_id: i===0 ? eFish : moves[i].fish_type_id, notes:`Sale (edited)${eArat ? ` +${eAratPct}% arat` : ""}` });
           } else await insertStockMovement({ id: uid(), shop_id:eShop, fish_type_id:eFish, movement_type:"sale", qty_kg:kg, unit_cost:costPerKg, movement_date:eDate, related_sale_id:edit.id, related_purchase_id:null, transfer_ref:null, related_shop_id:null, notes:"Sale (edited)" });
           if (dueRow) {
-            await updateCustomerDue(dueRow.id, { original_due: newOriginalDue, shop_id:eShop, customer_id:(eCust && eCust !== "c_walkin") ? eCust : dueRow.customer_id });
+            await updateCustomerDue(dueRow.id, { original_due: newOriginalDue, shop_id:eShop, customer_id: supaCust || dueRow.customer_id });
             await recomputeDuesForCustomers([oldCust, eCust]);
           }
         } else {

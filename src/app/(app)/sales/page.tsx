@@ -1,7 +1,7 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertSaleBundle, updateSale, updateSaleItem, insertSaleItem, updateStockMovement, insertStockMovement, updateCustomerDue, updatePayment, recomputeDuesForCustomers } from "@/lib/db";
+import { getMode, loadDb, insertSaleBundle, updateSale, updateSaleItem, insertSaleItem, updateStockMovement, insertStockMovement, updateCustomerDue, updatePayment, recomputeDuesForCustomers, customerIdForSupabase } from "@/lib/db";
 import { saveDemo, uid, avgCostPerKg, waLink, normalizeWaPhone, loadSettings, recomputeDuesDemo } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
@@ -153,13 +153,16 @@ export default function SalesPage() {
     if (totals.paid > totals.total + 0.01) return setErr("Paid amount cannot be more than final total.");
     const due = Math.max(0, totals.total - totals.paid);
     const status = due <= 0.01 ? "paid" : (totals.paid > 0 ? "partial" : "unpaid");
+    const supaCust = customerIdForSupabase(customerId);
+    // customer_dues.customer_id is NOT NULL in Supabase; require a real UUID for Udhar.
+    if (mode === "supabase" && due > 0.01 && !supaCust) return setErr("Select a customer for Udhar / credit sales.");
     const saleId = uid();
     setBusy(true);
     try {
       const sale: any = {
         id: saleId,
         shop_id: shopId,
-        customer_id: customerId || null,
+        customer_id: mode === "supabase" ? supaCust : (customerId || null),
         staff_id: staffId || null,
         sale_date: saleDate,
         subtotal: totals.base,
@@ -192,9 +195,9 @@ export default function SalesPage() {
       for (const p of payments) {
         const amt = Number(p.amount) || 0;
         if (amt <= 0 || p.method === "udhar") continue;
-        payRows.push({ id: uid(), sale_id: saleId, customer_id: customerId || null, shop_id: shopId, payment_date: saleDate, method: p.method, amount: amt, reference: p.reference || null, notes: null });
+        payRows.push({ id: uid(), sale_id: saleId, customer_id: mode === "supabase" ? supaCust : (customerId || null), shop_id: shopId, payment_date: saleDate, method: p.method, amount: amt, reference: p.reference || null, notes: null });
       }
-      const dueRow = due > 0.01 ? { id: uid(), customer_id: (customerId || "c_walkin"), sale_id: saleId, shop_id: shopId, original_due: due, amount_paid: 0, balance_due: due, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null;
+      const dueRow = due > 0.01 ? { id: uid(), customer_id: mode === "supabase" ? supaCust : (customerId || "c_walkin"), sale_id: saleId, shop_id: shopId, original_due: due, amount_paid: 0, balance_due: due, status: "open", opened_at: new Date().toISOString(), closed_at: null } : null;
 
       if (mode === "supabase") {
         await insertSaleBundle({ sale, items: itemRows, stockMovements: moveRows, payments: payRows, due: dueRow });
@@ -337,17 +340,18 @@ export default function SalesPage() {
       } : null;
 
       if (mode === "supabase") {
-        await updateSale(editSaleId, salePatch);
+        const supaCust = customerIdForSupabase(edCustomer);
+        await updateSale(editSaleId, { ...salePatch, customer_id: supaCust });
         for (const u of itemUpdates) await updateSaleItem(u.id, u.patch);
         for (const row of itemInserts) await insertSaleItem(row);
         for (const u of moveUpdates) await updateStockMovement(u.id, u.patch);
         for (const row of moveInserts) await insertStockMovement(row);
         for (const p of existingPays) {
-          if (p.shop_id !== edShop || p.payment_date !== edDate || p.customer_id !== (edCustomer || null)) {
-            await updatePayment(p.id, { shop_id: edShop, payment_date: edDate, customer_id: edCustomer || null });
+          if (p.shop_id !== edShop || p.payment_date !== edDate || p.customer_id !== supaCust) {
+            await updatePayment(p.id, { shop_id: edShop, payment_date: edDate, customer_id: supaCust });
           }
         }
-        if (duePatch) await updateCustomerDue(dueRow.id, duePatch);
+        if (duePatch) await updateCustomerDue(dueRow.id, { ...duePatch, customer_id: customerIdForSupabase(duePatch.customer_id) || dueRow.customer_id });
         await recomputeDuesForCustomers([oldCust, edCustomer]);
         await refresh();
       } else {

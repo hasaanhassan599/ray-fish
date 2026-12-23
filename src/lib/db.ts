@@ -18,6 +18,109 @@ function errMsg(e: any) {
 
 function n(v: any, d = 0) { const x = Number(v); return Number.isFinite(x) ? x : d; }
 
+// Supabase UUID columns reject demo IDs like "c_walkin", "s1", "f1" or "".
+// Validate every UUID before it reaches Supabase; resolve known demo IDs to
+// real UUIDs from the loaded Supabase data, otherwise fall back to null.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isUuid(value: unknown): boolean {
+  return typeof value === "string" && UUID_RE.test(value.trim());
+}
+
+function cleanUuid(value: unknown): string | null {
+  return isUuid(value) ? (value as string).trim().toLowerCase() : null;
+}
+
+/** Convert walk-in, empty, or non-UUID customer IDs to null for Supabase. */
+export function customerIdForSupabase(value: unknown): string | null {
+  return cleanUuid(value);
+}
+
+const UUID_FK_TABLES: Record<string, string | null> = {
+  shop_id: "shops",
+  related_shop_id: "shops",
+  default_shop_id: "shops",
+  fish_type_id: "fish_types",
+  staff_id: "staff",
+  customer_id: "customers",
+  beopari_id: "beopari_suppliers",
+  sale_id: "sales",
+  related_sale_id: "sales",
+  related_purchase_id: "purchases",
+  transfer_ref: "stock_movements",
+  created_by: "app_users",
+};
+
+let uuidLookup = new Map<string, string>();
+
+function putUuid(map: Map<string, string>, table: string, id: unknown, name?: unknown) {
+  const uuid = cleanUuid(id);
+  if (!uuid) return;
+  map.set(`${table}:${uuid}`, uuid);
+  if (name != null && String(name).trim()) map.set(`${table}:${String(name).trim()}`, uuid);
+}
+
+function putAlias(map: Map<string, string>, table: string, alias: unknown, uuid: string | null) {
+  if (uuid && alias != null && String(alias).trim()) map.set(`${table}:${String(alias).trim()}`, uuid);
+}
+
+function buildUuidLookup(data: DemoDB) {
+  const map = new Map<string, string>();
+  for (const r of (data.shops || []) as any[]) putUuid(map, "shops", r.id, r.name);
+  for (const r of (data.fish_types || []) as any[]) putUuid(map, "fish_types", r.id, r.name);
+  for (const r of (data.customers || []) as any[]) putUuid(map, "customers", r.id, r.name);
+  for (const r of (data.staff || []) as any[]) putUuid(map, "staff", r.id, r.full_name);
+  for (const r of (data.beopari_suppliers || []) as any[]) putUuid(map, "beopari_suppliers", r.id, r.name);
+  for (const r of (data.sales || []) as any[]) putUuid(map, "sales", r.id);
+  for (const r of (data.purchases || []) as any[]) putUuid(map, "purchases", r.id);
+  for (const r of (data.stock_movements || []) as any[]) putUuid(map, "stock_movements", r.id);
+  // Map demo/local IDs (e.g. "s1", "f1", "c1") to real Supabase UUIDs by display name.
+  const demo = loadDemo();
+  for (const r of (demo.shops || []) as any[]) putAlias(map, "shops", r.id, map.get(`shops:${r.name}`) || null);
+  for (const r of (demo.fish_types || []) as any[]) putAlias(map, "fish_types", r.id, map.get(`fish_types:${r.name}`) || null);
+  for (const r of (demo.customers || []) as any[]) putAlias(map, "customers", r.id, map.get(`customers:${r.name}`) || null);
+  for (const r of (demo.staff || []) as any[]) putAlias(map, "staff", r.id, map.get(`staff:${r.full_name}`) || null);
+  for (const r of (demo.beopari_suppliers || []) as any[]) putAlias(map, "beopari_suppliers", r.id, map.get(`beopari_suppliers:${r.name}`) || null);
+  uuidLookup = map;
+}
+
+/** Resolve a demo/placeholder ID to a real Supabase UUID, or null if unknown. */
+export function resolveDbId(table: string, value: unknown): string | null {
+  const uuid = cleanUuid(value);
+  if (uuid) return uuid;
+  if (value == null || value === "") return null;
+  return uuidLookup.get(`${table}:${String(value).trim()}`) || null;
+}
+
+async function ensureUuidLookup() {
+  if (uuidLookup.size) return;
+  try { await fetchDb(); } catch { /* sanitizer will fall back to null */ }
+}
+
+function sanitizeUuidRow(table: string, row: any, isPatch = false): any {
+  if (!row || typeof row !== "object") return row;
+  const out: any = { ...row };
+  if (!isPatch && "id" in out && !isUuid(out.id)) delete out.id;
+  for (const [col, target] of Object.entries(UUID_FK_TABLES)) {
+    if (!(col in out)) continue;
+    const val = out[col];
+    if (val == null || val === "") { out[col] = null; continue; }
+    const uuid = cleanUuid(val);
+    out[col] = uuid || (target ? (uuidLookup.get(`${target}:${String(val).trim()}`) || null) : null);
+  }
+  return out;
+}
+
+function insertRow(table: string, row: any) {
+  return getSupabase().from(table).insert(sanitizeUuidRow(table, row));
+}
+function insertRows(table: string, rows: any[]) {
+  return getSupabase().from(table).insert(rows.map((r) => sanitizeUuidRow(table, r)));
+}
+function updateRow(table: string, patch: any) {
+  return getSupabase().from(table).update(sanitizeUuidRow(table, patch, true));
+}
+
 function mapSale(r: any) {
   return {
     id: r.id, shop_id: r.shop_id, customer_id: r.customer_id ?? null, staff_id: r.staff_id ?? null,
@@ -118,7 +221,7 @@ export async function fetchDb(): Promise<DemoDB> {
   if (coreMissing.length) throw new Error(coreMissing.join(" | "));
 
   const [shops, fish_types, staff, customers, purchases, stock_movements, sales, sale_items, payments, customer_dues, expenses, malmunde_entries, beopari_suppliers, beopari_entries] = results;
-  return {
+  const db: DemoDB = {
     shops: (shops.data || []).map((r: any) => ({ id: r.id, name: r.name, shop_type: r.shop_type, address: r.address ?? null, status: r.status, created_at: r.created_at })),
     fish_types: (fish_types.data || []).map((r: any) => ({ id: r.id, name: r.name, default_purchase_price: n(r.default_purchase_price), default_sell_price: n(r.default_sell_price), is_active: r.is_active !== false })),
     staff: (staff.data || []).map((r: any) => ({ id: r.id, full_name: r.full_name, phone: r.phone ?? null, role_title: r.role_title ?? null, default_shop_id: r.default_shop_id ?? null, is_active: r.is_active !== false, created_at: r.created_at })),
@@ -134,6 +237,8 @@ export async function fetchDb(): Promise<DemoDB> {
     beopari_suppliers: (beopari_suppliers.data || []).map(mapBeopari),
     beopari_entries: (beopari_entries.data || []).map(mapBeopariEntry),
   } as DemoDB;
+  buildUuidLookup(db);
+  return db;
 }
 
 async function must<T>(p: PromiseLike<{ data: T; error: any }>) {
@@ -142,41 +247,43 @@ async function must<T>(p: PromiseLike<{ data: T; error: any }>) {
   return r.data as T;
 }
 
-export async function insertShop(row: any) { return must(getSupabase().from("shops").insert(row).select().single()); }
-export async function updateShop(id: string, patch: any) { return must(getSupabase().from("shops").update(patch).eq("id", id).select().single()); }
-export async function insertFishType(row: any) { return must(getSupabase().from("fish_types").insert(row).select().single()); }
-export async function updateFishType(id: string, patch: any) { return must(getSupabase().from("fish_types").update(patch).eq("id", id).select().single()); }
-export async function insertStaff(row: any) { return must(getSupabase().from("staff").insert(row).select().single()); }
-export async function updateStaff(id: string, patch: any) { return must(getSupabase().from("staff").update(patch).eq("id", id).select().single()); }
-export async function insertCustomer(row: any) { return must(getSupabase().from("customers").insert(row).select().single()); }
-export async function updateCustomer(id: string, patch: any) { return must(getSupabase().from("customers").update(patch).eq("id", id).select().single()); }
-export async function insertExpense(row: any) { return must(getSupabase().from("expenses").insert(row).select().single()); }
-export async function insertPayment(row: any) { return must(getSupabase().from("payments").insert(row).select().single()); }
-export async function updateCustomerDue(id: string, patch: any) { return must(getSupabase().from("customer_dues").update(patch).eq("id", id).select().single()); }
-export async function insertCustomerDue(row: any) { return must(getSupabase().from("customer_dues").insert(row).select().single()); }
-export async function insertMalmunde(row: any) { return must(getSupabase().from("malmunde_entries").insert(row).select().single()); }
-export async function insertPurchase(row: any) { return must(getSupabase().from("purchases").insert(row).select().single()); }
-export async function insertStockMovement(row: any) { return must(getSupabase().from("stock_movements").insert(row).select().single()); }
-export async function insertStockMovements(rows: any[]) { if (!rows.length) return []; return must(getSupabase().from("stock_movements").insert(rows).select()); }
-export async function insertBeopariSupplier(row: any) { return must(getSupabase().from("beopari_suppliers").insert(row).select().single()); }
-export async function updateBeopariSupplier(id: string, patch: any) { return must(getSupabase().from("beopari_suppliers").update(patch).eq("id", id).select().single()); }
-export async function insertBeopariEntry(row: any) { return must(getSupabase().from("beopari_entries").insert(row).select().single()); }
+export async function insertShop(row: any) { return must(insertRow("shops", row).select().single()); }
+export async function updateShop(id: string, patch: any) { return must(updateRow("shops", patch).eq("id", id).select().single()); }
+export async function insertFishType(row: any) { return must(insertRow("fish_types", row).select().single()); }
+export async function updateFishType(id: string, patch: any) { return must(updateRow("fish_types", patch).eq("id", id).select().single()); }
+export async function insertStaff(row: any) { return must(insertRow("staff", row).select().single()); }
+export async function updateStaff(id: string, patch: any) { return must(updateRow("staff", patch).eq("id", id).select().single()); }
+export async function insertCustomer(row: any) { return must(insertRow("customers", row).select().single()); }
+export async function updateCustomer(id: string, patch: any) { return must(updateRow("customers", patch).eq("id", id).select().single()); }
+export async function insertExpense(row: any) { return must(insertRow("expenses", row).select().single()); }
+export async function insertPayment(row: any) { return must(insertRow("payments", row).select().single()); }
+export async function updateCustomerDue(id: string, patch: any) { return must(updateRow("customer_dues", patch).eq("id", id).select().single()); }
+export async function insertCustomerDue(row: any) { return must(insertRow("customer_dues", row).select().single()); }
+export async function insertMalmunde(row: any) { return must(insertRow("malmunde_entries", row).select().single()); }
+export async function insertPurchase(row: any) { return must(insertRow("purchases", row).select().single()); }
+export async function insertStockMovement(row: any) { return must(insertRow("stock_movements", row).select().single()); }
+export async function insertStockMovements(rows: any[]) { if (!rows.length) return []; return must(insertRows("stock_movements", rows).select()); }
+export async function insertBeopariSupplier(row: any) { return must(insertRow("beopari_suppliers", row).select().single()); }
+export async function updateBeopariSupplier(id: string, patch: any) { return must(updateRow("beopari_suppliers", patch).eq("id", id).select().single()); }
+export async function insertBeopariEntry(row: any) { return must(insertRow("beopari_entries", row).select().single()); }
 export async function updateMalmunde(id: string, patch: any) { return updateWithFallback("malmunde_entries", id, patch); }
-export async function updateExpense(id: string, patch: any) { return must(getSupabase().from("expenses").update(patch).eq("id", id).select().single()); }
-export async function updatePayment(id: string, patch: any) { return must(getSupabase().from("payments").update(patch).eq("id", id).select().single()); }
+export async function updateExpense(id: string, patch: any) { return must(updateRow("expenses", patch).eq("id", id).select().single()); }
+export async function updatePayment(id: string, patch: any) { return must(updateRow("payments", patch).eq("id", id).select().single()); }
 export async function updateSale(id: string, patch: any) { return updateWithFallback("sales", id, patch); }
 export async function updateSaleItem(id: string, patch: any) { return updateWithFallback("sale_items", id, patch); }
 export async function insertSaleItem(row: any) { return insertWithFallback("sale_items", row); }
-export async function updateStockMovement(id: string, patch: any) { return must(getSupabase().from("stock_movements").update(patch).eq("id", id).select().single()); }
+export async function updateStockMovement(id: string, patch: any) { return must(updateRow("stock_movements", patch).eq("id", id).select().single()); }
 
 const OPTIONAL_COLUMNS = ["base_amount","arat_enabled","arat_percent","arat_amount","size_label","is_archived","description","notes"];
 
 async function updateWithFallback(table: string, id: string, patch: any) {
+  await ensureUuidLookup();
   const sb = getSupabase();
-  let r: any = await sb.from(table).update(patch).eq("id", id).select().single();
+  const cleanPatch = sanitizeUuidRow(table, patch, true);
+  let r: any = await sb.from(table).update(cleanPatch).eq("id", id).select().single();
   if (r.error) {
     const msg = String(r.error.message || "").toLowerCase();
-    const cleaned = { ...patch };
+    const cleaned = { ...cleanPatch };
     let changed = false;
     for (const k of OPTIONAL_COLUMNS) { if (k in cleaned && msg.includes(k)) { delete cleaned[k]; changed = true; } }
     if (changed) r = await sb.from(table).update(cleaned).eq("id", id).select().single();
@@ -187,7 +294,8 @@ async function updateWithFallback(table: string, id: string, patch: any) {
 
 export async function recomputeDuesForCustomers(customerIds: string[]) {
   const sb = getSupabase();
-  const ids = [...new Set(customerIds.filter(Boolean))];
+  await ensureUuidLookup();
+  const ids = [...new Set(customerIds.map((id) => resolveDbId("customers", id)).filter(Boolean) as string[])];
   for (const customerId of ids) {
     const { data: dueRows, error: dErr } = await sb.from("customer_dues").select("*").eq("customer_id", customerId)
       .order("opened_at", { ascending: true }).order("created_at", { ascending: true });
@@ -232,23 +340,29 @@ export async function reapplyUdharPayment(paymentId: string, opts: {
   customer_id: string; shop_id: string; payment_date: string; method: string; amount: number;
   notes?: string | null; previous_customer_id?: string | null;
 }) {
-  const sb = getSupabase();
-  const pay = await must(sb.from("payments").update({
-    customer_id: opts.customer_id, shop_id: opts.shop_id, payment_date: opts.payment_date,
+  await ensureUuidLookup();
+  const customerId = resolveDbId("customers", opts.customer_id);
+  const shopId = resolveDbId("shops", opts.shop_id);
+  if (!customerId) throw new Error("Select a valid customer for this udhar payment.");
+  if (!shopId) throw new Error("Select a valid shop for this udhar payment.");
+  const pay = await must(updateRow("payments", {
+    customer_id: customerId, shop_id: shopId, payment_date: opts.payment_date,
     method: opts.method, amount: opts.amount, notes: opts.notes || null,
   }).eq("id", paymentId).select().single());
-  await recomputeDuesForCustomers([opts.previous_customer_id || "", opts.customer_id]);
+  await recomputeDuesForCustomers([opts.previous_customer_id || "", customerId]);
   return pay;
 }
 
 async function insertWithFallback(table: string, row: any) {
+  await ensureUuidLookup();
   const sb = getSupabase();
-  let r: any = await sb.from(table).insert(row).select().single();
+  const cleanRow = sanitizeUuidRow(table, row);
+  let r: any = await sb.from(table).insert(cleanRow).select().single();
   if (r.error) {
     const msg = String(r.error.message || "").toLowerCase();
     // retry without optional columns that may not exist before migration 005/004
     const optional = OPTIONAL_COLUMNS;
-    const cleaned = { ...row };
+    const cleaned = { ...cleanRow };
     let changed = false;
     for (const k of optional) { if (k in cleaned && msg.includes(k)) { delete cleaned[k]; changed = true; } }
     if (changed) r = await sb.from(table).insert(cleaned).select().single();
@@ -258,13 +372,15 @@ async function insertWithFallback(table: string, row: any) {
 }
 async function insertManyWithFallback(table: string, rows: any[]) {
   if (!rows.length) return [];
+  await ensureUuidLookup();
   const sb = getSupabase();
-  let r: any = await sb.from(table).insert(rows).select();
+  const cleanRows = rows.map((r) => sanitizeUuidRow(table, r));
+  let r: any = await sb.from(table).insert(cleanRows).select();
   if (r.error) {
     const msg = String(r.error.message || "").toLowerCase();
     const optional = OPTIONAL_COLUMNS;
     let changed = false;
-    const cleaned = rows.map((row) => {
+    const cleaned = cleanRows.map((row) => {
       const c = { ...row };
       for (const k of optional) { if (k in c && msg.includes(k)) { delete c[k]; changed = true; } }
       return c;
@@ -278,11 +394,10 @@ async function insertManyWithFallback(table: string, rows: any[]) {
 export async function insertSaleBundle(payload: {
   sale: any; items: any[]; stockMovements: any[]; payments: any[]; due?: any | null;
 }) {
-  const sb = getSupabase();
   const sale: any = await insertWithFallback("sales", payload.sale);
   if (payload.items.length) await insertManyWithFallback("sale_items", payload.items.map((x) => ({ ...x, sale_id: sale.id })));
-  if (payload.stockMovements.length) await must(sb.from("stock_movements").insert(payload.stockMovements.map((x) => ({ ...x, related_sale_id: sale.id }))).select());
-  if (payload.payments.length) await must(sb.from("payments").insert(payload.payments.map((x) => ({ ...x, sale_id: sale.id }))).select());
+  if (payload.stockMovements.length) await must(insertRows("stock_movements", payload.stockMovements.map((x) => ({ ...x, related_sale_id: sale.id }))).select());
+  if (payload.payments.length) await must(insertRows("payments", payload.payments.map((x) => ({ ...x, sale_id: sale.id }))).select());
   if (payload.due) await insertWithFallback("customer_dues", { ...payload.due, sale_id: sale.id });
   return sale;
 }
@@ -291,15 +406,20 @@ export async function recordUdharPayment(opts: {
   customer_id: string; shop_id: string; payment_date: string; method: string; amount: number; reference?: string | null; notes?: string | null;
 }) {
   const sb = getSupabase();
+  await ensureUuidLookup();
+  const customerId = resolveDbId("customers", opts.customer_id);
+  const shopId = resolveDbId("shops", opts.shop_id);
+  if (!customerId) throw new Error("Select a valid customer for this udhar payment.");
+  if (!shopId) throw new Error("Select a valid shop for this udhar payment.");
   // read fresh dues for this customer (source of truth)
-  const { data: dueRows, error: dueErr } = await sb.from("customer_dues").select("*").eq("customer_id", opts.customer_id).gt("balance_due", 0).order("opened_at", { ascending: true }).order("created_at", { ascending: true });
+  const { data: dueRows, error: dueErr } = await sb.from("customer_dues").select("*").eq("customer_id", customerId).gt("balance_due", 0).order("opened_at", { ascending: true }).order("created_at", { ascending: true });
   if (dueErr) throw new Error(errMsg(dueErr));
   const dues = (dueRows || []).map(mapDue) as any[];
   const balance = dues.reduce((a, d) => a + Number(d.balance_due || 0), 0);
   if (opts.amount <= 0) throw new Error("Amount must be greater than 0.");
   if (opts.amount > balance + 0.01) throw new Error(`Amount is more than outstanding balance (Rs. ${balance.toLocaleString("en-PK")}).`);
-  const pay = await must(sb.from("payments").insert({
-    sale_id: null, customer_id: opts.customer_id, shop_id: opts.shop_id, payment_date: opts.payment_date,
+  const pay = await must(insertRow("payments", {
+    sale_id: null, customer_id: customerId, shop_id: shopId, payment_date: opts.payment_date,
     method: opts.method, amount: opts.amount, reference: opts.reference || null, notes: opts.notes || "Udhar payment received",
   }).select().single());
   let remaining = opts.amount;
