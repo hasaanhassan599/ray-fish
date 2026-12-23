@@ -535,16 +535,37 @@ export default function SalesPage() {
         </div>
       )}
 
-      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col gap-3 lg:flex-row lg:items-end">
-        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Date (exact)</label><input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">From</label><input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">To</label><input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Shop</label><select value={filterShop} onChange={e => setFilterShop(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Type</label><select value={filterType} onChange={e => setFilterType(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Types</option><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option><option value="udhar">Udhar / Credit</option><option value="split">Split Payment</option></select></div>
-        <div className="flex items-end gap-2">
-          <button onClick={() => { setFilterDate(""); setFilterFrom(""); setFilterTo(""); setFilterShop("all"); setFilterType("all"); }} className="px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Clear</button>
+      <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+        <div className="flex flex-wrap items-end gap-2">
+          <div className="min-w-[140px] flex-1">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Date (exact)</label>
+            <input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)} className="w-full min-w-0 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div className="min-w-[140px] flex-1">
+            <label className="block text-xs font-medium text-slate-600 mb-1">From</label>
+            <input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)} className="w-full min-w-0 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div className="min-w-[140px] flex-1">
+            <label className="block text-xs font-medium text-slate-600 mb-1">To</label>
+            <input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)} className="w-full min-w-0 border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          </div>
+          <div className="min-w-[140px] flex-1 sm:flex-none sm:w-[170px]">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Shop</label>
+            <select value={filterShop} onChange={e => setFilterShop(e.target.value)} className="w-full min-w-0 border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              <option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </div>
+          <div className="min-w-[130px] flex-1 sm:flex-none sm:w-[170px]">
+            <label className="block text-xs font-medium text-slate-600 mb-1">Type</label>
+            <select value={filterType} onChange={e => setFilterType(e.target.value)} className="w-full min-w-0 border border-slate-300 rounded-lg px-3 py-2 text-sm">
+              <option value="all">All Types</option><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option><option value="udhar">Udhar / Credit</option><option value="split">Split Payment</option>
+            </select>
+          </div>
+          <button type="button" onClick={() => { setFilterDate(""); setFilterFrom(""); setFilterTo(""); setFilterShop("all"); setFilterType("all"); }} className="shrink-0 px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Clear</button>
         </div>
-        <div className="text-xs text-slate-600 lg:ml-auto">Showing <strong>{sales.length}</strong> sale(s) • KG: <strong>{formatKG(listTotals.kg)}</strong> • Base: <strong>{formatPKR(listTotals.base)}</strong> • Arat: <strong>{formatPKR(listTotals.arat)}</strong> • Final: <strong>{formatPKR(listTotals.total)}</strong> • Due: <strong>{formatPKR(listTotals.due)}</strong></div>
+        <div className="text-xs text-slate-600 border-t border-slate-100 pt-2">
+          Showing <strong>{sales.length}</strong> sale(s) • KG: <strong>{formatKG(listTotals.kg)}</strong> • Base: <strong>{formatPKR(listTotals.base)}</strong> • Arat: <strong>{formatPKR(listTotals.arat)}</strong> • Final: <strong>{formatPKR(listTotals.total)}</strong> • Due: <strong>{formatPKR(listTotals.due)}</strong>
+        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden">
