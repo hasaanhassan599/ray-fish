@@ -307,6 +307,37 @@ export function customerBalance(db: DemoDB, customerId: string) {
   return db.customer_dues.filter(d=>d.customer_id===customerId).reduce((a,d)=>a+Number(d.balance_due||0),0);
 }
 
+/** Rebuild dues and sale paid/due/status from original_due + standalone payments (no rows deleted). */
+export function recomputeDuesDemo(next: DemoDB, customerIds: string[]) {
+  for (const cid of [...new Set(customerIds.filter(Boolean))]) {
+    const dues = (next.customer_dues || []).filter((d: any) => d.customer_id === cid)
+      .sort((a: any, b: any) => String(a.opened_at || a.created_at || "").localeCompare(String(b.opened_at || b.created_at || "")));
+    const pays = (next.payments || []).filter((p: any) => p.customer_id === cid && !p.sale_id)
+      .sort((a: any, b: any) => String(a.payment_date || "").localeCompare(String(b.payment_date || "")));
+    let remaining = pays.reduce((a: number, p: any) => a + Number(p.amount || 0), 0);
+    for (const d of dues as any[]) {
+      const orig = Number(d.original_due || 0);
+      const applied = Math.min(orig, Math.max(0, remaining));
+      const bal = Math.max(0, orig - applied);
+      d.amount_paid = applied;
+      d.balance_due = bal <= 0.01 ? 0 : bal;
+      d.status = bal <= 0.01 ? "closed" : "open";
+      d.closed_at = bal <= 0.01 ? (d.closed_at || new Date().toISOString()) : null;
+      remaining -= applied;
+    }
+    for (const d of dues as any[]) {
+      if (!d.sale_id) continue;
+      const sale: any = (next.sales || []).find((x: any) => x.id === d.sale_id);
+      if (!sale) continue;
+      const due = Number(d.balance_due || 0);
+      const paid = Math.max(0, Number(sale.total_amount || 0) - due);
+      sale.amount_due = due;
+      sale.amount_paid = paid;
+      sale.payment_status = due <= 0.01 ? "paid" : (paid > 0 ? "partial" : "unpaid");
+    }
+  }
+}
+
 export function paymentsByMethod(db: DemoDB, from: string, to: string, shopId?: string) {
   const inRange = (d: string) => d >= from && d <= to;
   const rows = db.payments.filter((p:any)=> inRange(p.payment_date) && (!shopId || p.shop_id===shopId) && p.method !== 'udhar' && p.sale_id);

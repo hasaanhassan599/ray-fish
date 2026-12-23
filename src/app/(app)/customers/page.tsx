@@ -1,10 +1,11 @@
-\"use client\";
+"use client";
 import { useEffect, useMemo, useState } from 'react';
 import { getMode, loadDb, insertCustomer, updateCustomer, recordUdharPayment } from '@/lib/db';
-import { loadDemo, saveDemo, uid, totalOutstandingUdhar, customerBalance, waLink, normalizeWaPhone, loadSettings, findCustomerByName, buildUdharWhatsAppMessage, defaultUdharWaParts } from '@/lib/store';
+import { saveDemo, uid, totalOutstandingUdhar, customerBalance, recomputeDuesDemo, waLink, normalizeWaPhone, loadSettings, findCustomerByName, buildUdharWhatsAppMessage, defaultUdharWaParts } from '@/lib/store';
 import type { DemoDB } from '@/lib/store';
 import { formatPKR, todayISO } from '@/lib/format';
 import { Plus, X, Wallet, History, Search, Copy, MessageCircle, RefreshCw } from 'lucide-react';
+import CustomerSearch from '@/components/CustomerSearch';
 
 function cleanKg(n: number) {
   const v = Number(n || 0);
@@ -56,7 +57,7 @@ export default function CustomersPage() {
   async function refresh() {
     setLoading(true);
     try { setDb(await loadDb()); setErr(''); }
-    catch (e: any) { setErr(Could not load data: . ); }
+    catch (e: any) { setErr(e?.message || 'Could not load data.'); }
     finally { setLoading(false); }
   }
   useEffect(()=>{ refresh(); },[]);
@@ -87,8 +88,8 @@ export default function CustomersPage() {
     const c = db.customers.find((x: any) => x.id === id);
     if (!c) return;
     const bal = customerBalance(db, id);
-    if (bal > 0.01) { alert(Cannot archive \"\" because outstanding balance is . Clear the balance first.); return; }
-    if (!confirm(Archive \"\"? This will hide them from the default list. Financial/ledger history will NOT be deleted and can be restored later.)) return;
+    if (bal > 0.01) { alert(`Cannot archive "${c.name}" because outstanding balance is ${formatPKR(bal)}. Clear the balance first.`); return; }
+    if (!confirm(`Archive "${c.name}"? This will hide them from the default list. Financial/ledger history will NOT be deleted and can be restored later.`)) return;
     setBusy(true);
     try {
       if (mode === 'supabase') { await updateCustomer(id, { is_archived: true }); await refresh(); }
@@ -117,7 +118,7 @@ export default function CustomersPage() {
     if(!pShop) return setErr('Select a shop.');
     if(!(amt>0)) return setErr('Amount must be greater than 0.');
     const balance = customerBalance(db, pCustomer);
-    if(amt > balance + 0.01) return setErr(Amount is more than outstanding balance ().);
+    if(amt > balance + 0.01) return setErr(`Amount is more than outstanding balance (${formatPKR(balance)}).`);
     setBusy(true);
     try {
       if (mode === 'supabase') {
@@ -126,16 +127,7 @@ export default function CustomersPage() {
       } else {
         const next: DemoDB = JSON.parse(JSON.stringify(db));
         next.payments.push({ id: uid(), sale_id: null, customer_id: pCustomer, shop_id: pShop, payment_date: pDate, method: pMethod as any, amount: amt, reference: pRef||null, notes: pNote || 'Udhar payment received', created_at: new Date().toISOString() } as any);
-        let remaining = amt;
-        const dues = next.customer_dues.filter((d:any) => d.customer_id===pCustomer && Number(d.balance_due) > 0).sort((a:any,b:any)=> (a.opened_at||a.created_at||'').localeCompare(b.opened_at||b.created_at||''));
-        for(const d of dues as any[]){
-          if(remaining <= 0.001) break;
-          const pay = Math.min(remaining, Number(d.balance_due));
-          d.amount_paid = Number(d.amount_paid) + pay;
-          d.balance_due = Number(d.balance_due) - pay;
-          if(d.balance_due <= 0.01){ d.balance_due = 0; d.status = 'closed'; d.closed_at = new Date().toISOString(); }
-          remaining -= pay;
-        }
+        recomputeDuesDemo(next, [pCustomer]);
         persist(next);
       }
       setShowPay(false); setSelected(pCustomer);
@@ -154,11 +146,11 @@ export default function CustomersPage() {
         const fish = db.fish_types.find((f: any) => f.id === i.fish_type_id);
         return { name: fish?.name || 'Fish', kg: Number(i.qty_kg || 0), rate: Number(i.rate_per_kg || 0) };
       });
-      const fishParts = fishLines.map((fl: any) => ${fl.name} KG Rs./kg);
+      const fishParts = fishLines.map((fl: any) => `${fl.name} KG Rs./kg`);
       const totalKg = fishLines.reduce((a: number, i: any) => a + Number(i.kg), 0);
       const avgRate = totalKg > 0 ? fishLines.reduce((a: number, i: any) => a + Number(i.kg) * Number(i.rate), 0) / totalKg : 0;
       entries.push({
-        key: due_,
+        key: `due_${d.id}`,
         date: sale?.sale_date || (d.opened_at || '').slice(0,10),
         created_at: d.opened_at || d.created_at || '',
         type: 'Udhar Purchase',
@@ -177,9 +169,9 @@ export default function CustomersPage() {
     for (const p of payments) {
       const methodLabel = String(p.method || '').replace(/_/g, ' ');
       const cleanNotes = p.notes && p.notes !== 'Udhar payment received' ? p.notes : '';
-      const noteParts = [cleanNotes || methodLabel || 'cash', p.reference ? ef: : ''].filter(Boolean);
+      const noteParts = [cleanNotes || methodLabel || 'cash', p.reference ? `Ref: ${p.reference}` : ''].filter(Boolean);
       entries.push({
-        key: pay_,
+        key: `pay_${p.id}`,
         date: p.payment_date,
         created_at: (p as any).created_at || p.payment_date,
         type: 'Payment Received',
@@ -212,7 +204,7 @@ export default function CustomersPage() {
     const shopName = latestRow?.shop && latestRow.shop !== '-' ? latestRow.shop : (db.shops.map((s: any) => s.name).join(' / ') || 'All Shops');
     const mapped = rows.map((r) => {
       if (r.type === 'Udhar Purchase') {
-        const fishText = r.fishLines.length ? r.fishLines.map(fl => ${fl.name} KG Rs./kg).join(' | ') : (r.fish || 'Fish');
+        const fishText = r.fishLines.length ? r.fishLines.map(fl => `${fl.name} KG Rs./kg`).join(' | ') : (r.fish || 'Fish');
         const totalKg = r.fishLines.length ? r.fishLines.reduce((a, fl) => a + (Number(fl.kg) || 0), 0) : (Number(r.kg) || 0);
         const avgRate = r.fishLines.length ? (totalKg > 0 ? r.fishLines.reduce((a, fl) => a + ((Number(fl.kg) || 0) * (Number(fl.rate) || 0)), 0) / totalKg : (Number(r.rate) || 0)) : (Number(r.rate) || 0);
         return { type: 'sale' as const, date: r.date || '', shop: r.shop && r.shop !== '-' ? r.shop : '', fish: fishText, kg: cleanKg(totalKg), rate: money(avgRate), amount: money(r.debit), method: '', note: (r.note || '').trim(), balance: money(r.balance) };
@@ -285,8 +277,8 @@ export default function CustomersPage() {
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between mb-3"><h2 className="font-semibold">Receive Udhar Payment</h2><button onClick={()=>setShowPay(false)}><X size={18} className="text-slate-400"/></button></div>
           <form onSubmit={recordPayment} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div><label className="block text-sm font-medium text-slate-700 mb-1">Customer *</label><select value={pCustomer} onChange={e=>setPCustomer(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"><option value="">Select customer</option>{customers.filter(c=>c.balance>0.001 && !c.is_archived).sort((a,b)=>a.name.localeCompare(b.name)).map(c=><option key={c.id} value={c.id}>{c.name} (Due: {formatPKR(c.balance)})</option>)}</select></div>
-            <div><label className="block text-sm font-medium text-slate-700 mb-1">Amount (Rs.) *</label><input type="number" step="0.01" min="0" value={pAmount} onChange={e=>setPAmount(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"/></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Customer * (type to search)</label><CustomerSearch customers={customers.filter((c:any)=>c.balance>0.001 && !c.is_archived) as any} value={pCustomer} onChange={setPCustomer} allowWalkIn={false} placeholder="Type customer name or phone..." />{pCustomer && <div className="text-xs text-rose-600 mt-1">Outstanding due: {formatPKR(customerBalance(db, pCustomer))}</div>}</div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Amount (Rs.) *</label><input type="number" step="0.01" min="0" inputMode="decimal" value={pAmount} onChange={e=>setPAmount(e.target.value)} className="w-full border rounded-lg px-3 py-2.5 text-sm"/></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Date *</label><input type="date" value={pDate} onChange={e=>setPDate(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"/></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Payment Method</label><select value={pMethod} onChange={e=>setPMethod(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option></select></div>
             <div><label className="block text-sm font-medium text-slate-700 mb-1">Shop *</label><select value={pShop} onChange={e=>setPShop(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm"><option value="">Select</option>{db.shops.filter(s=>s.status==='active').map(s=><option key={s.id} value={s.id}>{s.name}</option>)}</select></div>

@@ -1,11 +1,12 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment } from "@/lib/db";
-import { saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName } from "@/lib/store";
+import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment, updateExpense, updateMalmunde, updateSale, updateSaleItem, updateStockMovement, reapplyUdharPayment, insertStockMovement, updateCustomerDue, recomputeDuesForCustomers } from "@/lib/db";
+import { saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName, recomputeDuesDemo } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 import { EXPENSE_CATEGORIES } from "@/lib/types";
-import { Plus, Trash2, Save, RefreshCw } from "lucide-react";
+import { Plus, Trash2, Save, RefreshCw, Pencil, X } from "lucide-react";
+import CustomerSearch from "@/components/CustomerSearch";
 
 type RowType = "sale" | "malmunde" | "expense" | "udhar_payment";
 type SheetRow = {
@@ -56,6 +57,11 @@ export default function RegisterPage() {
   const [busy, setBusy] = useState(false);
   const mode = getMode();
 
+  type EditState = { kind:"Sale"|"Expense"|"Malmunde"|"Udhar Rcpt"; id:string } | null;
+  const [edit, setEdit] = useState<EditState>(null);
+  const [eDate, setEDate] = useState(""); const [eShop, setEShop] = useState(""); const [eFish, setEFish] = useState(""); const [eKg, setEKg] = useState(""); const [eRate, setERate] = useState(""); const [eAmount, setEAmount] = useState(""); const [eDesc, setEDesc] = useState(""); const [eCust, setECust] = useState(""); const [eMethod, setEMethod] = useState("cash"); const [eArat, setEArat] = useState(true); const [eAratPct, setEAratPct] = useState(10); const [eSize, setESize] = useState(""); const [eStatus, setEStatus] = useState("on_hand");
+
+
   // fast sheet
   const [rows, setRows] = useState<SheetRow[]>([]);
 
@@ -72,7 +78,6 @@ export default function RegisterPage() {
 
   const activeShops = useMemo(() => db?.shops.filter((s: any) => s.status === "active") || [], [db]);
   const fishTypes = useMemo(() => db?.fish_types.filter((f: any) => f.is_active) || [], [db]);
-  const customers = useMemo(() => db?.customers.filter((c: any) => c.is_active && !c.is_archived) || [], [db]);
 
   function setRow(id: string, patch: Partial<SheetRow>) {
     setRows((prev) => prev.map((r) => {
@@ -290,7 +295,6 @@ export default function RegisterPage() {
         else { custId = "__new__"; }
       }
       if (mode === "supabase") {
-        const label = "Row 1";
         const shop = db.shops.find((s:any)=>s.id===shopId);
         if (!shop) throw new Error("Select a shop at the top.");
         if (shop.status !== "active") throw new Error("Shop is inactive.");
@@ -372,6 +376,110 @@ export default function RegisterPage() {
     regRows.push({ key: p.id, date: p.payment_date, shop, fish: "-", desc: `Udhar payment received - ${cust} (${String(p.method).replace("_", " ")})${p.notes ? ` • ${p.notes}` : ""}`, kg: 0, rate: 0, arat: 0, total: Number(p.amount || 0), status: "received", kind: "Udhar Rcpt" });
   }
 
+
+  function openEdit(row: RegRow) {
+    if (!db) return;
+    if (row.kind === "Expense") {
+      const e:any = db.expenses.find((x:any)=>x.id===row.key); if(!e) return;
+      setEdit({kind:"Expense", id:e.id}); setEDate(e.expense_date); setEShop(e.shop_id); setEAmount(String(e.amount)); setEMethod(e.payment_method||"cash"); setEDesc(e.description||e.notes||""); setECust(""); setEFish(""); setEKg(""); setERate(""); setESize(""); setEStatus("");
+    } else if (row.kind === "Malmunde") {
+      const m:any = (db.malmunde_entries||[]).find((x:any)=>x.id===row.key); if(!m) return;
+      setEdit({kind:"Malmunde", id:m.id}); setEDate(m.entry_date); setEShop(m.shop_id); setEFish(m.fish_type_id); setEKg(String(m.qty_kg||"")); setERate(String(m.rate_per_kg||"")); setEDesc(m.notes||""); setESize(m.size_label||""); setEStatus(m.status||"on_hand");
+    } else if (row.kind === "Udhar Rcpt") {
+      const p:any = db.payments.find((x:any)=>x.id===row.key); if(!p) return;
+      setEdit({kind:"Udhar Rcpt", id:p.id}); setEDate(p.payment_date); setEShop(p.shop_id); setEAmount(String(p.amount||"")); setEMethod(p.method||"cash"); setEDesc(p.notes||""); setECust(p.customer_id||"");
+    } else if (row.kind === "Sale") {
+      const srow:any = db.sales.find((x:any)=>x.id===row.key); if(!srow) return;
+      const it:any = db.sale_items.find((x:any)=>x.sale_id===srow.id);
+      setEdit({kind:"Sale", id:srow.id}); setEDate(srow.sale_date); setEShop(srow.shop_id); setEFish(it?.fish_type_id||""); setEKg(String(it?.qty_kg||"")); setERate(String(it?.rate_per_kg||"")); setEDesc(srow.notes||""); setECust(srow.customer_id||"c_walkin"); setEArat(!!srow.arat_enabled); setEAratPct(Number(srow.arat_percent||10)); setESize(it?.size_label||"");
+    }
+  }
+
+  async function saveEdit() {
+    if (!db || !edit) return;
+    setBusy(true); setErr(""); setOk("");
+    try {
+      if (edit.kind === "Expense") {
+        const amt = Number(eAmount)||0; if(!(amt>0)) throw new Error("Amount must be greater than 0.");
+        if (mode === "supabase") await updateExpense(edit.id, { expense_date:eDate, shop_id:eShop, amount:amt, payment_method:eMethod, description:eDesc||null, notes:eDesc||null });
+        else { const next: DemoDB = JSON.parse(JSON.stringify(db)); const row:any=next.expenses.find((x:any)=>x.id===edit.id); if(row){ Object.assign(row,{expense_date:eDate,shop_id:eShop,amount:amt,payment_method:eMethod,description:eDesc||null,notes:eDesc||null}); } persist(next); }
+      } else if (edit.kind === "Malmunde") {
+        const kg=Number(eKg)||0, rate=Number(eRate)||0; if(!(kg>0)) throw new Error("KG must be greater than 0.");
+        const patch:any={ entry_date:eDate, shop_id:eShop, fish_type_id:eFish, qty_kg:kg, rate_per_kg:rate, estimated_value:kg*rate, notes:eDesc||null, size_label:eSize||null, status:eStatus||"on_hand" };
+        if (mode === "supabase") await updateMalmunde(edit.id, patch);
+        else { const next: DemoDB = JSON.parse(JSON.stringify(db)); const row:any=(next.malmunde_entries||[]).find((x:any)=>x.id===edit.id); if(row) Object.assign(row,patch); persist(next); }
+      } else if (edit.kind === "Udhar Rcpt") {
+        const amt=Number(eAmount)||0; if(!(amt>0)) throw new Error("Amount must be greater than 0.");
+        if (!eCust || eCust === "c_walkin") throw new Error("Select a customer for this udhar payment.");
+        const origPmt:any = db.payments.find((x:any)=>x.id===edit.id); if(!origPmt) throw new Error("Payment not found.");
+        const prevCust = origPmt.customer_id || "";
+        const bal = customerBalance(db, eCust);
+        const maxAllowed = bal + (prevCust === eCust ? Number(origPmt.amount || 0) : 0);
+        if (amt > maxAllowed + 0.01) throw new Error(`Amount is more than outstanding balance (Rs. ${bal.toLocaleString("en-PK")}).`);
+        if (mode === "supabase") await reapplyUdharPayment(edit.id, { customer_id:eCust, shop_id:eShop, payment_date:eDate, method:eMethod, amount:amt, notes:eDesc||"Udhar payment received (edited)", previous_customer_id:prevCust });
+        else {
+          const next:DemoDB = JSON.parse(JSON.stringify(db));
+          const row:any = next.payments.find((x:any)=>x.id===edit.id); if(!row) throw new Error("Payment not found");
+          row.payment_date=eDate; row.shop_id=eShop; row.amount=amt; row.method=eMethod as any; row.notes=eDesc||row.notes; row.customer_id=eCust;
+          recomputeDuesDemo(next, [prevCust, eCust]);
+          persist(next);
+        }
+      } else if (edit.kind === "Sale") {
+        const kg=Number(eKg)||0, rate=Number(eRate)||0; if(!(kg>0)) throw new Error("KG must be greater than 0.");
+        if(!eFish) throw new Error("Select fish.");
+        const sRow:any = db.sales.find((x:any)=>x.id===edit.id); if(!sRow) throw new Error("Sale not found");
+        const allItems:any[] = db.sale_items.filter((x:any)=>x.sale_id===edit.id);
+        const it:any = allItems[0];
+        const otherBase = allItems.slice(1).reduce((a: number, i: any) => a + Number(i.qty_kg||0) * Number(i.rate_per_kg||0), 0);
+        const base = otherBase + kg*rate;
+        const arat = eArat ? base*((Number(eAratPct)||0)/100) : 0;
+        const total = base+arat;
+        const dueRow:any = db.customer_dues.find((d:any)=>d.sale_id===edit.id);
+        const oldCust = sRow.customer_id || dueRow?.customer_id || "";
+        const recordedSalePays = db.payments.filter((p:any)=>p.sale_id===edit.id).reduce((a:number,p:any)=>a+Number(p.amount||0),0);
+        if (recordedSalePays > total + 0.01) throw new Error(`Recorded sale payments (${formatPKR(recordedSalePays)}) exceed the new total (${formatPKR(total)}). Increase the total so no payment history needs deleting.`);
+        const newOriginalDue = Math.max(0, total - recordedSalePays);
+        const dueApplied = dueRow ? Number(dueRow.amount_paid||0) : 0;
+        const newDue = Math.max(0, newOriginalDue - dueApplied);
+        const newInitialPaid = Math.max(0, total - newDue);
+        const newStatus = newDue <= 0.01 ? "paid" : (newInitialPaid>0?"partial":"unpaid");
+        const costPerKg = Number(it?.cost_per_kg_at_sale || 0);
+        if (dueRow && eCust && eCust !== oldCust) {
+          const newC = db.customers.find((c:any)=>c.id===eCust);
+          if (!newC || newC.is_active === false || newC.is_archived) throw new Error("Selected customer is not active.");
+        }
+        const salePatch:any = { sale_date:eDate, shop_id:eShop, customer_id:eCust||null, subtotal:base, base_amount:base, arat_enabled:eArat, arat_percent:eArat?Number(eAratPct||0):0, arat_amount:arat, total_amount:total, amount_paid:newInitialPaid, amount_due:newDue, payment_status:newStatus, notes:eDesc||null };
+        if (mode === "supabase") {
+          await updateSale(edit.id, salePatch);
+          if (it) await updateSaleItem(it.id, { fish_type_id:eFish, qty_kg:kg, rate_per_kg:rate, line_total:kg*rate, cost_total:costPerKg*kg, size_label:eSize||null });
+          const moves:any[] = db.stock_movements.filter((x:any)=>x.related_sale_id===edit.id);
+          if (moves.length) {
+            for (let i=0;i<moves.length;i++) await updateStockMovement(moves[i].id, { shop_id:eShop, movement_date:eDate, qty_kg: i===0 ? kg : Number(moves[i].qty_kg||0), fish_type_id: i===0 ? eFish : moves[i].fish_type_id, notes:`Sale (edited)${eArat ? ` +${eAratPct}% arat` : ""}` });
+          } else await insertStockMovement({ id: uid(), shop_id:eShop, fish_type_id:eFish, movement_type:"sale", qty_kg:kg, unit_cost:costPerKg, movement_date:eDate, related_sale_id:edit.id, related_purchase_id:null, transfer_ref:null, related_shop_id:null, notes:"Sale (edited)" });
+          if (dueRow) {
+            await updateCustomerDue(dueRow.id, { original_due: newOriginalDue, shop_id:eShop, customer_id:(eCust && eCust !== "c_walkin") ? eCust : dueRow.customer_id });
+            await recomputeDuesForCustomers([oldCust, eCust]);
+          }
+        } else {
+          const next:DemoDB = JSON.parse(JSON.stringify(db));
+          const s2:any = next.sales.find((x:any)=>x.id===edit.id);
+          const it2:any = next.sale_items.find((x:any)=>x.sale_id===edit.id);
+          const mv2:any = next.stock_movements.find((x:any)=>x.related_sale_id===edit.id);
+          Object.assign(s2, salePatch);
+          if(it2) Object.assign(it2,{ fish_type_id:eFish, qty_kg:kg, rate_per_kg:rate, line_total:kg*rate, cost_total:Number(it2.cost_per_kg_at_sale||0)*kg, size_label:eSize||null });
+          if(mv2) Object.assign(mv2,{ shop_id:eShop, fish_type_id:eFish, qty_kg:kg, movement_date:eDate, notes:"Sale (edited)" });
+          const d2:any = next.customer_dues.find((d:any)=>d.sale_id===edit.id);
+          if (d2) { d2.original_due = newOriginalDue; d2.shop_id = eShop; d2.customer_id = (eCust && eCust !== "c_walkin") ? eCust : d2.customer_id; }
+          recomputeDuesDemo(next, [oldCust, eCust]);
+          persist(next);
+        }
+      }
+      setEdit(null);
+      if (mode === "supabase") await refresh();
+      setOk("Entry updated. Totals, stock and balances refreshed.");
+    } catch(e:any) { setErr(e?.message||"Could not update entry."); }
+    finally { setBusy(false); }
+  }
   const totals = {
     kg: regRows.filter(r=>r.kind==="Sale" || r.kind==="Malmunde").reduce((a, r) => a + r.kg, 0),
     sales: regRows.filter(r=>r.kind==="Sale").reduce((a, r) => a + r.total, 0),
@@ -503,11 +611,16 @@ export default function RegisterPage() {
                       <td className="px-2 py-2 min-w-[200px]">
                         {(r.row_type === "sale" && r.payment_method === "udhar") || r.row_type === "udhar_payment" ? (
                           <div className="space-y-1">
-                            <select value={r.customer_id} onChange={e => setRow(r.id, { customer_id: e.target.value })} className={inputCls}>
-                              <option value="">Select customer</option>
-                              {customers.map((cst: any) => <option key={cst.id} value={cst.id}>{cst.name}{cst.id!=='c_walkin' && cst.phone ? ` (${cst.phone})` : ''}</option>)}
-                            </select>
-                            <input value={r.new_customer_name} onChange={e => setRow(r.id, { new_customer_name: e.target.value })} className={inputCls} placeholder="Or quick-add new name" />
+                            <CustomerSearch
+                              customers={db.customers as any}
+                              value={r.customer_id}
+                              onChange={(id)=>setRow(r.id,{customer_id:id, new_customer_name:""})}
+                              allowWalkIn={r.row_type==="sale"}
+                              allowNew={true}
+                              onAddNew={(name)=>setRow(r.id,{customer_id:"", new_customer_name:name})}
+                              placeholder="Type customer name/phone..."
+                            />
+                            {r.new_customer_name && <div className="text-[11px] text-teal-700">New customer will be added: <span className="font-medium">{r.new_customer_name}</span></div>}
                             {r.row_type === "udhar_payment" && r.customer_id && <div className="text-[11px] text-rose-600">Due: {formatPKR(customerBalance(db, r.customer_id))}</div>}
                           </div>
                         ) : (
@@ -535,13 +648,13 @@ export default function RegisterPage() {
             <div><label className={labelCls}>Type</label><select value={sType} onChange={e=>setSType(e.target.value as RowType)} className={inputCls}><option value="sale">Sale</option><option value="malmunde">Malmunde (Leftover)</option><option value="expense">Expense</option><option value="udhar_payment">Udhar Payment Received</option></select></div>
             {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>Fish Variety</label><select value={sFish} onChange={e=>{setSFish(e.target.value); const ft=db.fish_types.find((f:any)=>f.id===e.target.value); if(ft) setSRate(String(ft.default_sell_price||''));}} className={inputCls}><option value="">Select</option>{fishTypes.map((f:any)=><option key={f.id} value={f.id}>{f.name}</option>)}</select></div>}
             {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>Size</label><input value={sSize} onChange={e=>setSSize(e.target.value)} className={inputCls} placeholder="e.g. 1-2kg"/></div>}
-            {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>KG</label><input type="number" step="0.001" value={sKg} onChange={e=>setSKg(e.target.value)} className={inputCls}/></div>}
-            {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>1 KG Rate (Rs.)</label><input type="number" step="0.01" value={sRate} onChange={e=>setSRate(e.target.value)} className={inputCls}/></div>}
+            {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>KG</label><input type="number" step="0.001" inputMode="decimal" value={sKg} onChange={e=>setSKg(e.target.value)} className={inputCls}/></div>}
+            {(sType==="sale"||sType==="malmunde") && <div><label className={labelCls}>1 KG Rate (Rs.)</label><input type="number" step="0.01" inputMode="decimal" value={sRate} onChange={e=>setSRate(e.target.value)} className={inputCls}/></div>}
             {sType==="sale" && <div className="flex items-center gap-2"><label className="inline-flex items-center gap-2 text-sm"><input type="checkbox" checked={sArat} onChange={e=>setSArat(e.target.checked)}/> +10% Arat</label><input type="number" value={sAratPct} onChange={e=>setSAratPct(Number(e.target.value))} className="w-20 border rounded px-2 py-1.5 text-sm"/></div>}
             {sType==="sale" && <div><label className={labelCls}>Payment Mode</label><select value={sPay} onChange={e=>setSPay(e.target.value)} className={inputCls}><option value="cash">Cash (Naqad)</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option><option value="udhar">Udhar</option></select></div>}
-            {(sType==="sale" && sPay==="udhar") || sType==="udhar_payment" ? <div><label className={labelCls}>Customer</label><select value={sCust} onChange={e=>setSCust(e.target.value)} className={inputCls}><option value="">Select</option>{customers.map((c:any)=><option key={c.id} value={c.id}>{c.name}</option>)}</select><input value={sNewCust} onChange={e=>setSNewCust(e.target.value)} className={inputCls+" mt-1"} placeholder="Or new customer name"/></div> : null}
+            {(sType==="sale" && sPay==="udhar") || sType==="udhar_payment" ? <div className="sm:col-span-2"><label className={labelCls}>Customer (type to search)</label><CustomerSearch customers={db.customers as any} value={sCust} onChange={(id)=>{setSCust(id); setSNewCust("");}} allowWalkIn={sType==="sale"} allowNew={true} onAddNew={(name)=>{setSCust(""); setSNewCust(name);}} placeholder="Type customer name/phone..." />{sNewCust && <div className="text-[11px] text-teal-700 mt-1">New customer: <span className="font-medium">{sNewCust}</span></div>}{sType==="udhar_payment" && sCust && <div className="text-[11px] text-rose-600 mt-1">Current due: {formatPKR(customerBalance(db,sCust))}</div>}</div> : null}
             {sType==="expense" && <div><label className={labelCls}>Category</label><select value={sCat} onChange={e=>setSCat(e.target.value)} className={inputCls+" capitalize"}>{EXPENSE_CATEGORIES.map(c=><option key={c} value={c}>{c}</option>)}</select></div>}
-            {(sType==="expense" || sType==="udhar_payment") && <div><label className={labelCls}>Amount (Rs.)</label><input type="number" step="0.01" value={sAmt} onChange={e=>setSAmt(e.target.value)} className={inputCls}/></div>}
+            {(sType==="expense" || sType==="udhar_payment") && <div><label className={labelCls}>Amount (Rs.)</label><input type="number" step="0.01" inputMode="decimal" value={sAmt} onChange={e=>setSAmt(e.target.value)} className={inputCls}/></div>}
             {(sType==="expense" || sType==="udhar_payment") && <div><label className={labelCls}>Payment Method</label><select value={sPay} onChange={e=>setSPay(e.target.value)} className={inputCls}><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option></select></div>}
             <div className="sm:col-span-2"><label className={labelCls}>Description / Note</label><input value={sDesc} onChange={e=>setSDesc(e.target.value)} className={inputCls} placeholder="Optional note"/></div>
             <div><button type="submit" disabled={busy} className="bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded-lg text-sm font-medium w-full disabled:opacity-60">{busy?"Saving...":"Save Entry"}</button></div>
@@ -611,6 +724,7 @@ export default function RegisterPage() {
                 <th className="text-right px-4 py-3">+Arat</th>
                 <th className="text-right px-4 py-3">Final / Amount</th>
                 <th className="text-left px-4 py-3">Status</th>
+                <th className="text-right px-4 py-3">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -626,9 +740,10 @@ export default function RegisterPage() {
                   <td className="px-4 py-3 text-right text-amber-700">{r.arat ? formatPKR(r.arat) : "-"}</td>
                   <td className="px-4 py-3 text-right font-medium">{formatPKR(r.total)}</td>
                   <td className="px-4 py-3 capitalize text-slate-700">{r.status || "-"}</td>
+                  <td className="px-4 py-3 text-right"><button onClick={()=>openEdit(r)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"><Pencil size={13}/>Edit</button></td>
                 </tr>
               ))}
-              {regRows.length === 0 && <tr><td colSpan={10} className="px-4 py-10 text-center text-slate-500">No register entries for this date/filter.</td></tr>}
+              {regRows.length === 0 && <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-500">No register entries for this date/filter.</td></tr>}
             </tbody>
             {regRows.length > 0 && (
               <tfoot className="bg-slate-50 border-t border-slate-200">
@@ -645,6 +760,44 @@ export default function RegisterPage() {
           </table>
         </div>
       </div>
+      {edit && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-3" onClick={(e)=>{ if(e.target===e.currentTarget) setEdit(null); }}>
+          <div className="bg-white w-full max-w-2xl rounded-xl border border-slate-200 shadow-xl p-5 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 className="font-semibold text-slate-900">Edit Register Entry</h3>
+                <p className="text-xs text-slate-500">{edit.kind} — update details and save. No history is deleted.</p>
+              </div>
+              <button onClick={()=>setEdit(null)} className="p-2 rounded hover:bg-slate-100"><X size={18}/></button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-sm"><span className="block text-slate-600 mb-1">Date</span><input type="date" value={eDate} onChange={e=>setEDate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"/></label>
+              <label className="text-sm"><span className="block text-slate-600 mb-1">Shop</span><select value={eShop} onChange={e=>setEShop(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5">{db.shops.map((s:any)=><option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+              {(edit.kind==="Sale"||edit.kind==="Malmunde") && <>
+                <label className="text-sm"><span className="block text-slate-600 mb-1">Fish</span><select value={eFish} onChange={e=>{setEFish(e.target.value); const ft=db.fish_types.find((f:any)=>f.id===e.target.value); if(ft && !eRate) setERate(String(ft.default_sell_price||''));}} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"><option value="">Select fish</option>{fishTypes.map((f:any)=><option key={f.id} value={f.id}>{f.name}</option>)}</select></label>
+                <label className="text-sm"><span className="block text-slate-600 mb-1">Size (optional)</span><input value={eSize} onChange={e=>setESize(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5" placeholder="e.g. 1-2kg / Big"/></label>
+                <label className="text-sm"><span className="block text-slate-600 mb-1">KG</span><input type="number" step="0.001" inputMode="decimal" value={eKg} onChange={e=>setEKg(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"/></label>
+                <label className="text-sm"><span className="block text-slate-600 mb-1">Rate / KG (Rs.)</span><input type="number" step="0.01" inputMode="decimal" value={eRate} onChange={e=>setERate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"/></label>
+              </>}
+              {edit.kind==="Sale" && <>
+                <div className="text-sm sm:col-span-2"><span className="block text-slate-600 mb-1">Customer (type to search)</span><CustomerSearch customers={db.customers as any} value={eCust} onChange={setECust} allowWalkIn={true} placeholder="Type name or phone..." /></div>
+                <div className="text-sm flex items-end gap-3"><label className="inline-flex items-center gap-2 py-2"><input type="checkbox" checked={eArat} onChange={e=>setEArat(e.target.checked)}/> <span>+Arat</span></label><input type="number" step="0.01" inputMode="decimal" value={eAratPct} onChange={e=>setEAratPct(Number(e.target.value))} className="w-24 border border-slate-300 rounded-lg px-3 py-2.5" /><span className="text-slate-500 py-2">%</span></div>
+                <div className="text-sm bg-slate-50 border rounded-lg p-3"><div className="text-slate-500 text-xs">Recalculated {(() => { const otherBase = (db.sale_items||[]).filter((i:any)=>i.sale_id===edit.id && i.id!==((db.sale_items||[]).find((x:any)=>x.sale_id===edit.id)?.id)).reduce((a:number,i:any)=>a+Number(i.qty_kg||0)*Number(i.rate_per_kg||0),0); const base = otherBase + (Number(eKg)||0)*(Number(eRate)||0); const arat = eArat ? base*((Number(eAratPct)||0)/100) : 0; return <span className="font-medium text-slate-900">Base {formatPKR(base)} + Arat {formatPKR(arat)} = {formatPKR(base+arat)}</span>; })()}</div></div>
+              </>}
+              {edit.kind==="Malmunde" && <label className="text-sm"><span className="block text-slate-600 mb-1">Status</span><select value={eStatus} onChange={e=>setEStatus(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"><option value="on_hand">On hand</option><option value="sold">Sold</option><option value="waste">Waste</option></select></label>}
+              {(edit.kind==="Expense"||edit.kind==="Udhar Rcpt") && <label className="text-sm"><span className="block text-slate-600 mb-1">Amount (Rs.)</span><input type="number" step="0.01" inputMode="decimal" value={eAmount} onChange={e=>setEAmount(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"/></label>}
+              {(edit.kind==="Expense"||edit.kind==="Udhar Rcpt") && <label className="text-sm"><span className="block text-slate-600 mb-1">Payment Method</span><select value={eMethod} onChange={e=>setEMethod(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5"><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option></select></label>}
+              {edit.kind==="Udhar Rcpt" && <div className="text-sm sm:col-span-2"><span className="block text-slate-600 mb-1">Customer</span><CustomerSearch customers={db.customers as any} value={eCust} onChange={setECust} allowWalkIn={false} placeholder="Type customer name/phone..." />{eCust && <div className="text-[11px] text-rose-600 mt-1">Current due: {formatPKR(customerBalance(db,eCust))}</div>}</div>}
+              <label className="text-sm sm:col-span-2"><span className="block text-slate-600 mb-1">Notes / Description</span><input value={eDesc} onChange={e=>setEDesc(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5" placeholder="Optional note"/></label>
+            </div>
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button onClick={()=>setEdit(null)} className="px-4 py-2.5 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Cancel</button>
+              <button onClick={saveEdit} disabled={busy} className="px-4 py-2.5 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium disabled:opacity-60">{busy?"Saving...":"Save Changes"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
     </div>
   );
 }

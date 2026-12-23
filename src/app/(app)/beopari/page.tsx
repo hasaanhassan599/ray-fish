@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { getMode, loadDb, insertBeopariSupplier, insertBeopariEntry } from "@/lib/db";
 import { saveDemo, uid, beopariBalance, totalBeopariPayable } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
@@ -17,6 +17,28 @@ export default function BeopariPage() {
   const [selected, setSelected] = useState<string | null>(null);
   const [from, setFrom] = useState("");
   const [to, setTo] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const mode = getMode();
+
+  const refresh = useCallback(async (initial = false) => {
+    setLoading(true);
+    try {
+      const d = await loadDb();
+      setDb(d);
+      if (initial) {
+        const s = d.shops.find((x: any) => x.status === "active")?.id || "";
+        setMShop(s); setPShop(s);
+        setMBeopari(d.beopari_suppliers[0]?.id || "");
+        setPBeopari(d.beopari_suppliers[0]?.id || "");
+        setSelected((prev) => prev || d.beopari_suppliers[0]?.id || null);
+      }
+      setErr("");
+    } catch (e: any) { setErr(e?.message || "Failed to load"); }
+    finally { setLoading(false); }
+  }, []);
+
+  useEffect(() => { void refresh(true); }, [refresh]);
 
   // supplier form
   const [name, setName] = useState(""); const [phone, setPhone] = useState(""); const [city, setCity] = useState(""); const [notes, setNotes] = useState("");
@@ -28,7 +50,6 @@ export default function BeopariPage() {
   const [pDate, setPDate] = useState(todayISO()); const [pShop, setPShop] = useState(""); const [pBeopari, setPBeopari] = useState("");
   const [pAmount, setPAmount] = useState(""); const [pMethod, setPMethod] = useState("cash"); const [pNotes, setPNotes] = useState("");
 
-  useEffect(() => { setDb(loadDemo()); }, []);
   function persist(next: DemoDB) { setDb({ ...next }); saveDemo(next); }
 
   const activeShops = useMemo(() => db?.shops.filter((s: any) => s.status === "active") || [], [db]);
@@ -123,7 +144,7 @@ export default function BeopariPage() {
           <p className="text-sm text-slate-500">Separate supplier/mandi ledger. Completely independent from Customer Udhar. {mode==='supabase'?<span className="text-emerald-700">Synced via Supabase (requires migration 005).</span>:<span className="text-amber-700">Demo/local mode.</span>}</p>
         </div>
         <div className="flex gap-2">
-          <button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button>
+          <button onClick={() => refresh()} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button>
           <button onClick={() => setShowAdd(true)} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />Add Beopari</button>
           <button onClick={() => openEntry("maal")} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />Maal / Payment Entry</button>
         </div>

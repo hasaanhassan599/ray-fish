@@ -1,12 +1,13 @@
 "use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertSaleBundle } from "@/lib/db";
-import { saveDemo, uid, avgCostPerKg, waLink, normalizeWaPhone, loadSettings } from "@/lib/store";
+import { getMode, loadDb, insertSaleBundle, updateSale, updateSaleItem, insertSaleItem, updateStockMovement, insertStockMovement, updateCustomerDue, updatePayment, recomputeDuesForCustomers } from "@/lib/db";
+import { saveDemo, uid, avgCostPerKg, waLink, normalizeWaPhone, loadSettings, recomputeDuesDemo } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 import { PAYMENT_METHODS } from "@/lib/types";
-import { Plus, Trash2, X, Printer, RefreshCw } from "lucide-react";
+import { Plus, Trash2, X, Printer, RefreshCw, Pencil } from "lucide-react";
+import CustomerSearch from "@/components/CustomerSearch";
 
 type Line = { fish_type_id: string; qty_kg: string; rate_per_kg: string };
 type PayLine = { method: string; amount: string; reference: string };
@@ -24,6 +25,15 @@ export default function SalesPage() {
   const [filterShop, setFilterShop] = useState("all");
   const [filterType, setFilterType] = useState("all");
   const [viewSaleId, setViewSaleId] = useState<string | null>(null);
+  const [editSaleId, setEditSaleId] = useState<string | null>(null);
+  const [editErr, setEditErr] = useState("");
+  const [edDate, setEdDate] = useState("");
+  const [edShop, setEdShop] = useState("");
+  const [edCustomer, setEdCustomer] = useState("c_walkin");
+  const [edNotes, setEdNotes] = useState("");
+  const [edArat, setEdArat] = useState(true);
+  const [edAratPct, setEdAratPct] = useState<number>(10);
+  const [edLines, setEdLines] = useState<{ id?: string; fish_type_id: string; qty_kg: string; rate_per_kg: string; size_label?: string | null }[]>([]);
 
   const [saleDate, setSaleDate] = useState(todayISO());
   const [shopId, setShopId] = useState("");
@@ -231,6 +241,138 @@ export default function SalesPage() {
     kg: sales.reduce((a:number,s:any)=>a + (db?.sale_items || []).filter((i:any)=>i.sale_id===s.id).reduce((x:number,i:any)=>x+Number(i.qty_kg||0),0),0),
   }), [sales, db]);
 
+
+  const edTotals = useMemo(() => {
+    const base = edLines.reduce((a, l) => a + (Number(l.qty_kg) || 0) * (Number(l.rate_per_kg) || 0), 0);
+    const arat = edArat ? base * ((Number(edAratPct) || 0) / 100) : 0;
+    return { base, arat, total: base + arat };
+  }, [edLines, edArat, edAratPct]);
+
+  function openEditSale(s: any) {
+    if (!db) return;
+    const items = db.sale_items.filter((i: any) => i.sale_id === s.id && Number(i.qty_kg) > 0);
+    setEditSaleId(s.id);
+    setEditErr("");
+    setEdDate(s.sale_date || todayISO());
+    setEdShop(s.shop_id || "");
+    setEdCustomer(s.customer_id || "c_walkin");
+    setEdNotes(s.notes || "");
+    setEdArat(!!s.arat_enabled);
+    setEdAratPct(Number(s.arat_percent || 10));
+    setEdLines(items.length ? items.map((i: any) => ({ id: i.id, fish_type_id: i.fish_type_id, qty_kg: String(i.qty_kg), rate_per_kg: String(i.rate_per_kg), size_label: i.size_label || null })) : [{ fish_type_id: fishTypes[0]?.id || "", qty_kg: "", rate_per_kg: "" }]);
+  }
+
+  function setEdLine(i: number, patch: Partial<{ fish_type_id: string; qty_kg: string; rate_per_kg: string; size_label: string | null }>) {
+    setEdLines((prev) => prev.map((l, idx) => idx === i ? { ...l, ...patch } : l));
+  }
+
+  async function saveEditSale() {
+    if (!db || !editSaleId) return;
+    setEditErr("");
+    const sRow: any = db.sales.find((x: any) => x.id === editSaleId);
+    if (!sRow) return setEditErr("Sale not found.");
+    const shop = db.shops.find((x: any) => x.id === edShop);
+    if (!shop) return setEditErr("Select a shop.");
+    if (shop.status !== "active") return setEditErr("Shop is inactive.");
+    if (!edLines.length) return setEditErr("Add at least one fish line.");
+    for (const l of edLines) {
+      if (!l.fish_type_id) return setEditErr("Select fish variety for all lines.");
+      if (!(Number(l.qty_kg) > 0)) return setEditErr("KG must be greater than 0 for all lines.");
+      if ((Number(l.rate_per_kg) || 0) < 0) return setEditErr("Rate cannot be negative.");
+    }
+    const dueRow: any = db.customer_dues.find((d: any) => d.sale_id === editSaleId);
+    const oldCust = sRow.customer_id || dueRow?.customer_id || "";
+    if (edCustomer && edCustomer !== "c_walkin") {
+      const c: any = db.customers.find((x: any) => x.id === edCustomer);
+      if (!c || c.is_active === false || c.is_archived) return setEditErr("Selected customer is not active.");
+    }
+    const existingItems: any[] = db.sale_items.filter((i: any) => i.sale_id === editSaleId);
+    const existingMoves: any[] = db.stock_movements.filter((m: any) => m.related_sale_id === editSaleId);
+    const existingPays: any[] = db.payments.filter((p: any) => p.sale_id === editSaleId);
+    const recordedPays = existingPays.reduce((a: number, p: any) => a + Number(p.amount || 0), 0);
+    const { base, arat, total } = edTotals;
+    if (recordedPays > total + 0.01) return setEditErr(`Recorded payments (${formatPKR(recordedPays)}) exceed the new total (${formatPKR(total)}). Increase the sale total so no payment history needs deleting.`);
+    const newOriginalDue = Math.max(0, total - recordedPays);
+    const dueApplied = dueRow ? Number(dueRow.amount_paid || 0) : 0;
+    const newDue = Math.max(0, newOriginalDue - dueApplied);
+    const newInitialPaid = Math.max(0, total - newDue);
+    const newStatus = newDue <= 0.01 ? "paid" : (newInitialPaid > 0 ? "partial" : "unpaid");
+    const salePatch: any = {
+      sale_date: edDate, shop_id: edShop, customer_id: edCustomer || null,
+      subtotal: base, base_amount: base, arat_enabled: edArat,
+      arat_percent: edArat ? Number(edAratPct) || 0 : 0, arat_amount: arat,
+      total_amount: total, amount_paid: newInitialPaid, amount_due: newDue,
+      payment_status: newStatus, notes: edNotes || null,
+    };
+    setBusy(true);
+    try {
+      const itemUpdates: { id: string; patch: any }[] = [];
+      const itemInserts: any[] = [];
+      const moveUpdates: { id: string; patch: any }[] = [];
+      const moveInserts: any[] = [];
+      for (let i = 0; i < edLines.length; i++) {
+        const l = edLines[i];
+        const kg = Number(l.qty_kg) || 0;
+        const rate = Number(l.rate_per_kg) || 0;
+        const existingIt = (l.id && existingItems.find((x: any) => x.id === l.id)) || existingItems[i];
+        const existingMv = existingMoves[i];
+        const costPerKg = Number(existingIt?.cost_per_kg_at_sale ?? existingMv?.unit_cost ?? avgCostPerKg(db, edShop, l.fish_type_id));
+        const itemPatch = { fish_type_id: l.fish_type_id, qty_kg: kg, rate_per_kg: rate, line_total: kg * rate, cost_per_kg_at_sale: costPerKg, cost_total: costPerKg * kg, size_label: l.size_label || null };
+        const movePatch = { shop_id: edShop, fish_type_id: l.fish_type_id, qty_kg: kg, unit_cost: costPerKg, movement_date: edDate, notes: `Sale (edited)${edArat ? ` +${edAratPct}% arat` : ""}` };
+        if (existingIt) itemUpdates.push({ id: existingIt.id, patch: itemPatch });
+        else itemInserts.push({ id: uid(), sale_id: editSaleId, ...itemPatch });
+        if (existingMv) moveUpdates.push({ id: existingMv.id, patch: movePatch });
+        else moveInserts.push({ id: uid(), shop_id: edShop, fish_type_id: l.fish_type_id, movement_type: "sale", qty_kg: kg, unit_cost: costPerKg, movement_date: edDate, related_sale_id: editSaleId, related_purchase_id: null, transfer_ref: null, related_shop_id: null, notes: "Sale (edited)" });
+      }
+      // Zero out removed lines/movements instead of deleting history
+      for (const it of existingItems) {
+        if (!itemUpdates.some((u) => u.id === it.id)) itemUpdates.push({ id: it.id, patch: { qty_kg: 0, line_total: 0, cost_total: 0 } });
+      }
+      for (const mv of existingMoves) {
+        if (!moveUpdates.some((u) => u.id === mv.id)) moveUpdates.push({ id: mv.id, patch: { qty_kg: 0 } });
+      }
+      const duePatch: any = dueRow ? {
+        original_due: newOriginalDue, shop_id: edShop,
+        customer_id: (edCustomer && edCustomer !== "c_walkin") ? edCustomer : dueRow.customer_id,
+      } : null;
+
+      if (mode === "supabase") {
+        await updateSale(editSaleId, salePatch);
+        for (const u of itemUpdates) await updateSaleItem(u.id, u.patch);
+        for (const row of itemInserts) await insertSaleItem(row);
+        for (const u of moveUpdates) await updateStockMovement(u.id, u.patch);
+        for (const row of moveInserts) await insertStockMovement(row);
+        for (const p of existingPays) {
+          if (p.shop_id !== edShop || p.payment_date !== edDate || p.customer_id !== (edCustomer || null)) {
+            await updatePayment(p.id, { shop_id: edShop, payment_date: edDate, customer_id: edCustomer || null });
+          }
+        }
+        if (duePatch) await updateCustomerDue(dueRow.id, duePatch);
+        await recomputeDuesForCustomers([oldCust, edCustomer]);
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        const s2: any = next.sales.find((x: any) => x.id === editSaleId);
+        Object.assign(s2, salePatch);
+        for (const u of itemUpdates) { const it: any = next.sale_items.find((x: any) => x.id === u.id); if (it) Object.assign(it, u.patch); }
+        for (const row of itemInserts) next.sale_items.push({ ...row, created_at: new Date().toISOString() } as any);
+        for (const u of moveUpdates) { const mv: any = next.stock_movements.find((x: any) => x.id === u.id); if (mv) Object.assign(mv, u.patch); }
+        for (const row of moveInserts) next.stock_movements.push({ ...row, created_at: new Date().toISOString() } as any);
+        for (const p of existingPays) { const p2: any = next.payments.find((x: any) => x.id === p.id); if (p2) { p2.shop_id = edShop; p2.payment_date = edDate; p2.customer_id = edCustomer || null; } }
+        const d2: any = next.customer_dues.find((d: any) => d.sale_id === editSaleId);
+        if (d2 && duePatch) Object.assign(d2, duePatch);
+        recomputeDuesDemo(next, [oldCust, edCustomer]);
+        persist(next);
+      }
+      setEditSaleId(null);
+      setEditErr("");
+    } catch (e: any) {
+      setEditErr(e?.message || "Could not update sale.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   if (!db) return <div>Loading...</div>;
 
   const selectedSale = viewSaleId ? db.sales.find((s: any) => s.id === viewSaleId) : null;
@@ -276,10 +418,9 @@ export default function SalesPage() {
                 </select>
               </div>
               <div>
-                <label className="block text-sm font-medium text-slate-700 mb-1">Customer (optional)</label>
-                <select value={customerId} onChange={e => setCustomerId(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2 text-sm">
-                  {db.customers.filter((c: any) => c.is_active && !c.is_archived && !(c as any).is_archived).map((c: any) => <option key={c.id} value={c.id}>{c.name} {c.phone ? `(${c.phone})` : ""}</option>)}
-                </select>
+                <label className="block text-sm font-medium text-slate-700 mb-1">Customer (type to search)</label>
+                <CustomerSearch customers={db.customers as any} value={customerId} onChange={setCustomerId} allowWalkIn={true} placeholder="Type name or phone..." />
+                <p className="text-[11px] text-slate-500 mt-1">Search active customers fast. Walk-in stays available.</p>
               </div>
             </div>
 
@@ -417,7 +558,7 @@ export default function SalesPage() {
                 <th className="text-left px-4 py-3 font-medium">Payment Breakdown</th>
                 <th className="text-right px-4 py-3 font-medium">Due</th>
                 <th className="text-left px-4 py-3 font-medium">Status</th>
-                <th className="text-right px-4 py-3 font-medium">Receipt</th>
+                <th className="text-right px-4 py-3 font-medium">Action</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -440,7 +581,7 @@ export default function SalesPage() {
                     <td className="px-4 py-3 text-slate-600 max-w-[240px] truncate" title={payLabel}>{payLabel}</td>
                     <td className="px-4 py-3 text-right text-rose-700">{formatPKR(s.amount_due)}</td>
                     <td className="px-4 py-3"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${s.payment_status === "paid" ? "bg-emerald-100 text-emerald-700" : s.payment_status === "partial" ? "bg-amber-100 text-amber-700" : "bg-rose-100 text-rose-700"}`}>{s.payment_status}</span></td>
-                    <td className="px-4 py-3 text-right"><button onClick={() => setViewSaleId(s.id)} className="text-teal-700 hover:underline text-xs">View</button></td>
+                    <td className="px-4 py-3 text-right"><div className="inline-flex items-center gap-2"><button onClick={() => setViewSaleId(s.id)} className="text-teal-700 hover:underline text-xs">View</button><button onClick={() => openEditSale(s)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"><Pencil size={13}/>Edit</button></div></td>
                   </tr>
                 );
               })}
@@ -495,6 +636,71 @@ export default function SalesPage() {
               <div className="font-medium text-slate-600 mb-1">Payments received:</div>
               {selectedPayments.length === 0 ? <div>No cash/bank payment recorded (full udhar or unpaid).</div> : selectedPayments.map((p: any) => <div key={p.id}>{p.payment_date} — {String(p.method).replace("_"," ")} — {formatPKR(p.amount)} {p.reference ? `(${p.reference})` : ""}</div>)}
               <div className="mt-2">Note: Stock deducted by actual sold KG only. Arat is included in billed total/profit.</div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {editSaleId && (
+        <div className="fixed inset-0 z-50 bg-black/40 flex items-end sm:items-center justify-center p-3" onClick={(e) => { if (e.target === e.currentTarget) { setEditSaleId(null); setEditErr(""); } }}>
+          <div className="bg-white w-full max-w-3xl rounded-xl border border-slate-200 shadow-xl p-5 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between gap-3 mb-4">
+              <div>
+                <h3 className="font-semibold text-slate-900">Edit Sale</h3>
+                <p className="text-xs text-slate-500">Change date, shop, customer, fish/KG/rate, arat or notes. Totals, stock and udhar recalculate; history is kept.</p>
+              </div>
+              <button onClick={() => { setEditSaleId(null); setEditErr(""); }} className="p-2 rounded hover:bg-slate-100"><X size={18} /></button>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <label className="text-sm"><span className="block text-slate-600 mb-1">Date</span><input type="date" value={edDate} onChange={e => setEdDate(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5" /></label>
+              <label className="text-sm"><span className="block text-slate-600 mb-1">Shop</span><select value={edShop} onChange={e => setEdShop(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5">{activeShops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
+              <div className="text-sm sm:col-span-2"><span className="block text-slate-600 mb-1">Customer (type to search)</span><CustomerSearch customers={db.customers as any} value={edCustomer} onChange={setEdCustomer} allowWalkIn={true} placeholder="Type name or phone..." /></div>
+              <div className="text-sm sm:col-span-2 flex flex-wrap items-center gap-3 bg-teal-50 border border-teal-200 rounded-lg px-3 py-2.5">
+                <label className="inline-flex items-center gap-2 text-teal-900 font-medium"><input type="checkbox" checked={edArat} onChange={e => setEdArat(e.target.checked)} /> +Arat</label>
+                <input type="number" step="0.1" inputMode="decimal" value={edAratPct} onChange={e => setEdAratPct(Number(e.target.value))} className="w-24 border border-teal-300 rounded-lg px-3 py-2.5 bg-white" />
+                <span className="text-teal-800">%</span>
+              </div>
+            </div>
+            <div className="mt-4">
+              <div className="flex items-center justify-between mb-2">
+                <span className="text-sm font-medium text-slate-700">Fish Items</span>
+                <button type="button" onClick={() => setEdLines((prev) => [...prev, { fish_type_id: fishTypes[0]?.id || "", qty_kg: "", rate_per_kg: String(fishTypes[0]?.default_sell_price ?? "") }])} className="text-sm text-teal-700 hover:underline">+ Add fish</button>
+              </div>
+              <div className="space-y-2">
+                {edLines.map((l, i) => (
+                  <div key={l.id || `new_${i}`} className="grid grid-cols-12 gap-2 items-end bg-slate-50 p-3 rounded-lg border border-slate-200">
+                    <div className="col-span-12 sm:col-span-4">
+                      <label className="block text-xs text-slate-500 mb-1">Fish Variety</label>
+                      <select value={l.fish_type_id} onChange={e => setEdLine(i, { fish_type_id: e.target.value, rate_per_kg: String(db.fish_types.find((f: any) => f.id === e.target.value)?.default_sell_price ?? l.rate_per_kg) })} className="w-full border border-slate-300 rounded-lg px-2 py-2.5 text-sm bg-white">
+                        <option value="">Select</option>
+                        {fishTypes.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}
+                      </select>
+                    </div>
+                    <div className="col-span-5 sm:col-span-3">
+                      <label className="block text-xs text-slate-500 mb-1">KG</label>
+                      <input type="number" step="0.001" inputMode="decimal" value={l.qty_kg} onChange={e => setEdLine(i, { qty_kg: e.target.value })} className="w-full border border-slate-300 rounded-lg px-2 py-2.5 text-sm bg-white" />
+                    </div>
+                    <div className="col-span-5 sm:col-span-3">
+                      <label className="block text-xs text-slate-500 mb-1">Rate / KG (Rs.)</label>
+                      <input type="number" step="0.01" inputMode="decimal" value={l.rate_per_kg} onChange={e => setEdLine(i, { rate_per_kg: e.target.value })} className="w-full border border-slate-300 rounded-lg px-2 py-2.5 text-sm bg-white" />
+                    </div>
+                    <div className="col-span-2 sm:col-span-2 text-right">
+                      {edLines.length > 1 && <button type="button" onClick={() => setEdLines((prev) => prev.filter((_, idx) => idx !== i))} className="p-2 text-slate-400 hover:text-red-600" title="Remove line"><Trash2 size={16} /></button>}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+            <label className="block text-sm mt-3"><span className="block text-slate-600 mb-1">Notes / Description</span><input value={edNotes} onChange={e => setEdNotes(e.target.value)} className="w-full border border-slate-300 rounded-lg px-3 py-2.5" placeholder="Optional note" /></label>
+            <div className="mt-3 bg-slate-50 border border-slate-200 rounded-lg p-3 text-sm space-y-1">
+              <div className="flex justify-between"><span className="text-slate-600">Base Amount</span><span className="font-medium">{formatPKR(edTotals.base)}</span></div>
+              <div className="flex justify-between"><span className="text-slate-600">+{edArat ? edAratPct : 0}% Arat</span><span className="text-amber-700">{formatPKR(edTotals.arat)}</span></div>
+              <div className="flex justify-between font-semibold text-base border-t pt-1"><span>New Final Total</span><span>{formatPKR(edTotals.total)}</span></div>
+            </div>
+            {editErr && <div className="mt-3 text-sm text-red-700 bg-red-50 border border-red-100 rounded p-2.5">{editErr}</div>}
+            <div className="mt-4 flex items-center justify-end gap-2">
+              <button onClick={() => { setEditSaleId(null); setEditErr(""); }} className="px-4 py-2.5 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Cancel</button>
+              <button onClick={saveEditSale} disabled={busy} className="px-4 py-2.5 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium disabled:opacity-60">{busy ? "Saving..." : "Save Changes"}</button>
             </div>
           </div>
         </div>

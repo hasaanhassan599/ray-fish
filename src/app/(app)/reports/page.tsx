@@ -16,8 +16,19 @@ export default function ReportsPage() {
   const [start, setStart] = useState(todayISO());
   const [end, setEnd] = useState(todayISO());
   const [shopId, setShopId] = useState("all");
+  const [loading, setLoading] = useState(true);
+  const [err, setErr] = useState("");
 
-  useEffect(() => { setDb(loadDemo()); }, []);
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      setLoading(true);
+      try { const d = await loadDb(); if (alive) { setDb(d); setErr(""); } }
+      catch (e: any) { if (alive) setErr(e?.message || "Failed to load data"); }
+      finally { if (alive) setLoading(false); }
+    })();
+    return () => { alive = false; };
+  }, []);
   useEffect(() => {
     if (period === "daily") { setStart(date); setEnd(date); }
     else if (period === "weekly") { setStart(startOfWeek(date)); setEnd(date); }
@@ -60,7 +71,7 @@ export default function ReportsPage() {
     return { p, recv, sales, kgSold, shopRows, expenses, expByCat, staffRows, udharSales, collections, customerRows, stockRows };
   }, [db, start, end, shopId]);
 
-  if (!db || !r) return <div className="text-slate-500">Loading reports...</div>;
+  if (!db || !r) return <div className="text-slate-500">{err || (loading ? "Loading reports..." : "No data available.")}</div>;
   const tabs = [["pnl", "Profit / Loss"], ["sales", "Sales"], ["stock", "Stock"], ["expenses", "Expenses"], ["staff", "Staff Sales"], ["udhar", "Customer Udhar"]] as const;
 
   return (
@@ -68,10 +79,12 @@ export default function ReportsPage() {
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
           <h1 className="text-2xl font-bold text-slate-900">Reports</h1>
-          <p className="text-sm text-slate-500">Daily, weekly and monthly reports for Ray Fish. Filter by shop. Numbers come from real recorded data.</p>
+          <p className="text-sm text-slate-500">Daily, weekly and monthly reports for Ray Fish. Filter by shop. Numbers come from real recorded data. {getMode() === "supabase" ? <span className="text-emerald-700">Synced via Supabase.</span> : <span className="text-amber-700">Demo/local mode.</span>}</p>
         </div>
         <button onClick={() => window.print()} className="no-print inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm font-medium">Print / Save PDF</button>
       </div>
+
+      {err && <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded p-2.5">{err}</div>}
 
       <div className="no-print bg-white border border-slate-200 rounded-xl p-4 shadow-sm grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
         <div>

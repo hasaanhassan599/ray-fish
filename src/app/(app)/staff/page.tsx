@@ -37,7 +37,7 @@ export default function StaffPage() {
 
   if(!db) return <div className="text-slate-500">Loading...</div>;
 
-  function salesByStaff(id:string){ return db.sales.filter((s:any)=>s.staff_id===id); }
+  function salesByStaff(id:string){ return (db as DemoDB).sales.filter((s:any)=>s.staff_id===id); }
   function totalSales(id:string){ return salesByStaff(id).reduce((a:number,s:any)=>a+Number(s.total_amount||0),0); }
 
   return (
