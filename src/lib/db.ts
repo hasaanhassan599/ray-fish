@@ -437,6 +437,219 @@ export async function recordUdharPayment(opts: {
   return pay;
 }
 
+/** Permanently delete a zero-balance customer without breaking foreign keys.
+ *  Historical sales/payments are kept with customer_id = null.
+ *  Closed customer_dues rows (the NOT NULL customer ledger) are removed first. */
+export async function deleteCustomerPermanently(id: string) {
+  const sb = getSupabase();
+  await ensureUuidLookup();
+  const customerId = resolveDbId("customers", id);
+  if (!customerId) throw new Error("Invalid customer ID.");
+  const { data: openDues, error: dErr } = await sb.from("customer_dues")
+    .select("id, balance_due").eq("customer_id", customerId).gt("balance_due", 0);
+  if (dErr) throw new Error(errMsg(dErr));
+  if ((openDues || []).length) throw new Error("Cannot delete a customer with outstanding balance. Clear the balance first.");
+  let r = await sb.from("sales").update({ customer_id: null }).eq("customer_id", customerId);
+  if (r.error) throw new Error(errMsg(r.error));
+  r = await sb.from("payments").update({ customer_id: null }).eq("customer_id", customerId);
+  if (r.error) throw new Error(errMsg(r.error));
+  r = await sb.from("customer_dues").delete().eq("customer_id", customerId);
+  if (r.error) throw new Error(errMsg(r.error));
+  r = await sb.from("customers").delete().eq("id", customerId);
+  if (r.error) {
+    const msg = errMsg(r.error);
+    throw new Error(String(msg).toLowerCase().includes("row-level security")
+      ? `${msg} (Only a Supabase admin can permanently delete customers.)` : msg);
+  }
+}
+
+/** One-click restore of saved local Demo (localStorage) data into Supabase.
+ *  Maps demo IDs to real Supabase UUIDs, converts "c_walkin" to null, and
+ *  matches existing rows by name/signature so repeat imports never duplicate. */
+export async function migrateDemoToSupabase(demo: DemoDB): Promise<{ created: Record<string, number>; skipped: number; errors: string[] }> {
+  if (getMode() !== "supabase") throw new Error("Connect Supabase before importing local demo data.");
+  const live = await fetchDb(); // also builds uuidLookup for demo-ID alias resolution
+  const created: Record<string, number> = {};
+  const errors: string[] = [];
+  let skipped = 0;
+  const bump = (table: string) => { created[table] = (created[table] || 0) + 1; };
+  const key = (v: unknown) => String(v ?? "").trim().toLowerCase();
+  const uuidOrNull = (v: unknown) => isUuid(v) ? (v as string).trim().toLowerCase() : null;
+
+  const idMaps: Record<string, Map<string, string>> = {
+    shops: new Map(), fish_types: new Map(), staff: new Map(), customers: new Map(),
+    beopari_suppliers: new Map(), purchases: new Map(), sales: new Map(), stock_movements: new Map(),
+  };
+  const liveByName: Record<string, Map<string, string>> = {
+    shops: new Map(), fish_types: new Map(), staff: new Map(), customers: new Map(), beopari_suppliers: new Map(),
+  };
+  const seed = (table: string, rows: any[], nameField?: string) => {
+    for (const r of rows || []) {
+      const id = String(r.id);
+      idMaps[table].set(id, id);
+      if (nameField) liveByName[table].set(key(r[nameField]), id);
+    }
+  };
+  seed("shops", live.shops, "name");
+  seed("fish_types", live.fish_types, "name");
+  seed("staff", live.staff, "full_name");
+  seed("customers", live.customers, "name");
+  seed("beopari_suppliers", live.beopari_suppliers, "name");
+  seed("purchases", live.purchases);
+  seed("sales", live.sales);
+  seed("stock_movements", live.stock_movements);
+
+  const mapRef = (table: string, value: unknown): string | null => {
+    if (value == null || value === "" || value === "c_walkin") return null;
+    const direct = uuidOrNull(value);
+    if (direct && idMaps[table]?.has(direct)) return direct;
+    const mapped = idMaps[table]?.get(String(value));
+    if (mapped) return mapped;
+    const alias = resolveDbId(table, value);
+    return alias && idMaps[table]?.has(alias) ? alias : null;
+  };
+
+  async function ensureEntity(table: "shops" | "fish_types" | "staff" | "customers" | "beopari_suppliers", row: any, payload: any) {
+    const demoId = String(row.id || "");
+    if (idMaps[table].has(demoId)) return idMaps[table].get(demoId)!;
+    const nameField = table === "staff" ? "full_name" : "name";
+    const nm = key(row[nameField]);
+    if (nm && liveByName[table].has(nm)) {
+      const existing = liveByName[table].get(nm)!;
+      idMaps[table].set(demoId, existing);
+      return existing;
+    }
+    const alias = resolveDbId(table, demoId);
+    if (alias && idMaps[table].has(alias)) { idMaps[table].set(demoId, alias); return alias; }
+    try {
+      const rec: any = await insertWithFallback(table, payload);
+      const newId = String(rec.id);
+      idMaps[table].set(demoId, newId);
+      idMaps[table].set(newId, newId);
+      if (nm) liveByName[table].set(nm, newId);
+      bump(table);
+      return newId;
+    } catch (e: any) {
+      errors.push(`${table} "${row[nameField] || demoId}": ${errMsg(e)}`);
+      return null;
+    }
+  }
+
+  const sigs: Record<string, Map<string, number>> = {
+    purchases: new Map(), sales: new Map(), sale_items: new Map(), payments: new Map(),
+    customer_dues: new Map(), expenses: new Map(), stock_movements: new Map(),
+    malmunde_entries: new Map(), beopari_entries: new Map(),
+  };
+  const add = (table: string, parts: any[]) => {
+    const k = parts.map((p) => String(p ?? "")).join("|");
+    sigs[table].set(k, (sigs[table].get(k) || 0) + 1);
+  };
+  const dateOnly = (v: any) => String(v ?? "").slice(0, 10);
+  for (const r of live.purchases) add("purchases", [r.shop_id, r.fish_type_id, dateOnly(r.purchase_date), n(r.qty_kg), n(r.price_per_kg)]);
+  for (const r of live.sales) add("sales", [r.shop_id, r.customer_id || "", dateOnly(r.sale_date), n(r.total_amount)]);
+  for (const r of live.sale_items) add("sale_items", [r.sale_id, r.fish_type_id, n(r.qty_kg), n(r.rate_per_kg)]);
+  for (const r of live.payments) add("payments", [r.sale_id || "", r.customer_id || "", r.shop_id, dateOnly(r.payment_date), r.method, n(r.amount)]);
+  for (const r of live.customer_dues) add("customer_dues", [r.customer_id, r.sale_id, n(r.original_due)]);
+  for (const r of live.expenses) add("expenses", [r.shop_id, dateOnly(r.expense_date), r.category, n(r.amount)]);
+  for (const r of live.stock_movements) add("stock_movements", [r.shop_id, r.fish_type_id, r.movement_type, dateOnly(r.movement_date), n(r.qty_kg), r.related_sale_id || ""]);
+  for (const r of live.malmunde_entries) add("malmunde_entries", [r.shop_id, r.fish_type_id, dateOnly(r.entry_date), n(r.qty_kg), n(r.rate_per_kg)]);
+  for (const r of live.beopari_entries) add("beopari_entries", [r.beopari_id, r.entry_type, dateOnly(r.date), n(r.amount), n(r.total_amount)]);
+
+  async function importRow(table: string, row: any, sig: string, trackId?: string) {
+    const remaining = sigs[table]?.get(sig) || 0;
+    if (remaining > 0) { sigs[table].set(sig, remaining - 1); skipped++; return; }
+    try {
+      const rec: any = await insertWithFallback(table, row);
+      if (trackId && rec?.id) idMaps[table].set(trackId, String(rec.id));
+      bump(table);
+    } catch (e: any) {
+      errors.push(`${table}: ${errMsg(e)}`);
+    }
+  }
+
+  for (const r of (demo.shops || []) as any[]) {
+    await ensureEntity("shops", r, { name: String(r.name || "").trim(), shop_type: r.shop_type || "regular", address: r.address || null, status: r.status || "active" });
+  }
+  for (const r of (demo.fish_types || []) as any[]) {
+    await ensureEntity("fish_types", r, { name: String(r.name || "").trim(), default_purchase_price: n(r.default_purchase_price), default_sell_price: n(r.default_sell_price), is_active: r.is_active !== false });
+  }
+  for (const r of (demo.staff || []) as any[]) {
+    await ensureEntity("staff", r, { full_name: String(r.full_name || "").trim(), phone: r.phone || null, role_title: r.role_title || null, default_shop_id: mapRef("shops", r.default_shop_id), is_active: r.is_active !== false });
+  }
+  for (const r of (demo.customers || []) as any[]) {
+    if (r.id === "c_walkin" || key(r.name) === "walk-in customer") continue;
+    if (!String(r.name || "").trim()) continue;
+    await ensureEntity("customers", r, { name: String(r.name).trim(), phone: r.phone || null, address: r.address || null, notes: r.notes || null, is_active: r.is_active !== false, is_archived: !!r.is_archived });
+  }
+  for (const r of (demo.beopari_suppliers || []) as any[]) {
+    if (!String(r.name || "").trim()) continue;
+    await ensureEntity("beopari_suppliers", r, { name: String(r.name).trim(), phone: r.phone || null, city: r.city || null, notes: r.notes || null, is_active: r.is_active !== false });
+  }
+
+  for (const r of (demo.purchases || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id), fish = mapRef("fish_types", r.fish_type_id);
+    if (!shop || !fish) { skipped++; continue; }
+    const row = { shop_id: shop, fish_type_id: fish, purchase_date: r.purchase_date, qty_kg: n(r.qty_kg), price_per_kg: n(r.price_per_kg), total_cost: n(r.total_cost), supplier_name: r.supplier_name || null, notes: r.notes || null };
+    await importRow("purchases", row, [shop, fish, dateOnly(r.purchase_date), n(r.qty_kg), n(r.price_per_kg)].join("|"), String(r.id));
+  }
+  for (const r of (demo.sales || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id);
+    if (!shop) { skipped++; continue; }
+    const row = {
+      shop_id: shop, customer_id: mapRef("customers", r.customer_id), staff_id: mapRef("staff", r.staff_id),
+      sale_date: r.sale_date, subtotal: n(r.subtotal), base_amount: n(r.base_amount, n(r.subtotal)),
+      arat_enabled: !!r.arat_enabled, arat_percent: n(r.arat_percent), arat_amount: n(r.arat_amount),
+      discount: n(r.discount), total_amount: n(r.total_amount), amount_paid: n(r.amount_paid), amount_due: n(r.amount_due),
+      payment_status: ["paid", "partial", "unpaid"].includes(r.payment_status) ? r.payment_status : (n(r.amount_due) <= 0.01 ? "paid" : (n(r.amount_paid) > 0 ? "partial" : "unpaid")),
+      notes: r.notes || null,
+    };
+    await importRow("sales", row, [shop, row.customer_id || "", dateOnly(r.sale_date), n(r.total_amount)].join("|"), String(r.id));
+  }
+  for (const r of (demo.sale_items || []) as any[]) {
+    const sale = mapRef("sales", r.sale_id), fish = mapRef("fish_types", r.fish_type_id);
+    if (!sale || !fish) { skipped++; continue; }
+    const row = { sale_id: sale, fish_type_id: fish, qty_kg: n(r.qty_kg), rate_per_kg: n(r.rate_per_kg), line_total: n(r.line_total), cost_per_kg_at_sale: n(r.cost_per_kg_at_sale), cost_total: n(r.cost_total), size_label: r.size_label || null };
+    await importRow("sale_items", row, [sale, fish, n(r.qty_kg), n(r.rate_per_kg)].join("|"));
+  }
+  for (const r of (demo.payments || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id);
+    if (!shop || !["cash", "jazzcash", "easypaisa", "bank_transfer", "udhar"].includes(r.method)) { skipped++; continue; }
+    const row = { sale_id: mapRef("sales", r.sale_id), customer_id: mapRef("customers", r.customer_id), shop_id: shop, payment_date: r.payment_date, method: r.method, amount: n(r.amount), reference: r.reference || null, notes: r.notes || null };
+    await importRow("payments", row, [row.sale_id || "", row.customer_id || "", shop, dateOnly(r.payment_date), r.method, n(r.amount)].join("|"));
+  }
+  for (const r of (demo.customer_dues || []) as any[]) {
+    const cust = mapRef("customers", r.customer_id), sale = mapRef("sales", r.sale_id), shop = mapRef("shops", r.shop_id);
+    if (!cust || !sale || !shop) { skipped++; continue; }
+    const row = { customer_id: cust, sale_id: sale, shop_id: shop, original_due: n(r.original_due), amount_paid: n(r.amount_paid), balance_due: n(r.balance_due), status: r.status === "closed" ? "closed" : "open", opened_at: r.opened_at || new Date().toISOString(), closed_at: r.closed_at || null };
+    await importRow("customer_dues", row, [cust, sale, n(r.original_due)].join("|"));
+  }
+  for (const r of (demo.expenses || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id);
+    if (!shop) { skipped++; continue; }
+    const row = { shop_id: shop, category: r.category, amount: n(r.amount), expense_date: r.expense_date, payment_method: r.payment_method || "cash", description: r.description || null };
+    await importRow("expenses", row, [shop, dateOnly(r.expense_date), r.category, n(r.amount)].join("|"));
+  }
+  for (const r of (demo.stock_movements || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id), fish = mapRef("fish_types", r.fish_type_id);
+    if (!shop || !fish) { skipped++; continue; }
+    const row = { shop_id: shop, fish_type_id: fish, movement_type: r.movement_type, qty_kg: n(r.qty_kg), unit_cost: n(r.unit_cost), movement_date: r.movement_date, related_sale_id: mapRef("sales", r.related_sale_id), related_purchase_id: mapRef("purchases", r.related_purchase_id), transfer_ref: mapRef("stock_movements", r.transfer_ref), related_shop_id: mapRef("shops", r.related_shop_id), notes: r.notes || null };
+    await importRow("stock_movements", row, [shop, fish, r.movement_type, dateOnly(r.movement_date), n(r.qty_kg), row.related_sale_id || ""].join("|"), String(r.id));
+  }
+  for (const r of (demo.malmunde_entries || []) as any[]) {
+    const shop = mapRef("shops", r.shop_id), fish = mapRef("fish_types", r.fish_type_id);
+    if (!shop || !fish) { skipped++; continue; }
+    const row = { shop_id: shop, fish_type_id: fish, entry_date: r.entry_date, size_label: r.size_label || null, qty_kg: n(r.qty_kg), rate_per_kg: n(r.rate_per_kg), estimated_value: n(r.estimated_value), status: r.status || "on_hand", notes: r.notes || null };
+    await importRow("malmunde_entries", row, [shop, fish, dateOnly(r.entry_date), n(r.qty_kg), n(r.rate_per_kg)].join("|"));
+  }
+  for (const r of (demo.beopari_entries || []) as any[]) {
+    const beopari = mapRef("beopari_suppliers", r.beopari_id), shop = mapRef("shops", r.shop_id);
+    if (!beopari || !shop) { skipped++; continue; }
+    const row = { entry_type: r.entry_type, beopari_id: beopari, shop_id: shop, fish_type_id: mapRef("fish_types", r.fish_type_id), date: r.date, peti_count: n(r.peti_count), qty_kg: n(r.qty_kg), rate_per_kg: n(r.rate_per_kg), total_amount: n(r.total_amount), amount: n(r.amount), payment_method: r.payment_method || null, notes: r.notes || null };
+    await importRow("beopari_entries", row, [beopari, r.entry_type, dateOnly(r.date), n(r.amount), n(r.total_amount)].join("|"));
+  }
+  return { created, skipped, errors };
+}
+
 export async function loadDb(): Promise<DemoDB> {
   if (getMode() === "demo") return loadDemo();
   return await fetchDb();

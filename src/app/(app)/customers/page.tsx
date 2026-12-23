@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useMemo, useState } from 'react';
-import { getMode, loadDb, insertCustomer, updateCustomer, recordUdharPayment } from '@/lib/db';
+import { getMode, loadDb, insertCustomer, updateCustomer, recordUdharPayment, deleteCustomerPermanently } from '@/lib/db';
 import { saveDemo, uid, totalOutstandingUdhar, customerBalance, recomputeDuesDemo, waLink, normalizeWaPhone, loadSettings, findCustomerByName, buildUdharWhatsAppMessage, defaultUdharWaParts } from '@/lib/store';
 import type { DemoDB } from '@/lib/store';
 import { formatPKR, todayISO } from '@/lib/format';
-import { Plus, X, Wallet, History, Search, Copy, MessageCircle, RefreshCw } from 'lucide-react';
+import { Plus, X, Wallet, History, Search, Copy, MessageCircle, RefreshCw, Pencil, Trash2 } from 'lucide-react';
 import CustomerSearch from '@/components/CustomerSearch';
 
 function cleanKg(n: number) {
@@ -38,6 +38,9 @@ export default function CustomersPage() {
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [showAdd, setShowAdd] = useState(false);
+  const [showEdit, setShowEdit] = useState(false);
+  const [edId, setEdId] = useState('');
+  const [edName, setEdName] = useState(''); const [edPhone, setEdPhone] = useState(''); const [edAddress, setEdAddress] = useState(''); const [edNotes, setEdNotes] = useState('');
   const [showPay, setShowPay] = useState(false);
   const [err, setErr] = useState('');
   const [dupCustomerId, setDupCustomerId] = useState<string | null>(null);
@@ -80,6 +83,62 @@ export default function CustomersPage() {
       }
       setShowAdd(false); setName(''); setPhone(''); setAddress('');
     } catch (e:any) { setErr(e?.message || 'Could not save customer.'); }
+    finally { setBusy(false); }
+  }
+
+  function openEdit(c: any) {
+    setErr('');
+    setEdId(c.id);
+    setEdName(c.name || '');
+    setEdPhone(c.phone || '');
+    setEdAddress(c.address || '');
+    setEdNotes(c.notes || '');
+    setShowEdit(true);
+  }
+  async function saveEdit(e: React.FormEvent) {
+    e.preventDefault();
+    if (!db || !edId) return;
+    setErr('');
+    const nm = edName.trim();
+    if (!nm) return setErr('Customer name is required.');
+    const dup = db.customers.find((c: any) => c.id !== edId && String(c.name || '').trim().toLowerCase() === nm.toLowerCase());
+    if (dup) return setErr(`Another customer named "${dup.name}" already exists.`);
+    setBusy(true);
+    try {
+      const patch = { name: nm, phone: edPhone.trim() || null, address: edAddress.trim() || null, notes: edNotes.trim() || null };
+      if (mode === 'supabase') { await updateCustomer(edId, patch); await refresh(); }
+      else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        const c: any = next.customers.find((x: any) => x.id === edId);
+        if (c) Object.assign(c, patch);
+        persist(next);
+      }
+      setShowEdit(false); setEdId('');
+    } catch (e: any) { setErr(e?.message || 'Could not update customer.'); }
+    finally { setBusy(false); }
+  }
+
+  async function deleteCustomer(id: string) {
+    if (!db) return;
+    const c = db.customers.find((x: any) => x.id === id);
+    if (!c) return;
+    const bal = customerBalance(db, id);
+    if (bal > 0.01) { alert(`Cannot delete "${c.name}" permanently because outstanding balance is ${formatPKR(bal)}. Clear the balance first.`); return; }
+    if (!confirm(`PERMANENTLY DELETE "${c.name}"?\n\nThis removes the customer record. Their balance is 0. Historical sales and payments are kept but unlinked from this customer (customer_id = null); closed udhar ledger rows for this customer will be removed. This cannot be undone — use Archive instead if you only want to hide them.`)) return;
+    setBusy(true);
+    try {
+      if (mode === 'supabase') { await deleteCustomerPermanently(id); await refresh(); }
+      else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        next.customers = next.customers.filter((x: any) => x.id !== id);
+        next.customer_dues = (next.customer_dues || []).filter((d: any) => d.customer_id !== id);
+        for (const s of next.sales) if (s.customer_id === id) s.customer_id = null;
+        for (const p of next.payments) if (p.customer_id === id) p.customer_id = null;
+        persist(next);
+      }
+      if (selected === id) setSelected(null);
+      setErr('');
+    } catch (e: any) { alert(e?.message || 'Could not delete customer.'); }
     finally { setBusy(false); }
   }
 
@@ -273,6 +332,22 @@ export default function CustomersPage() {
           </form>
         </div>
       )}
+      {showEdit && (
+        <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
+          <div className="flex justify-between mb-3"><h2 className="font-semibold">Edit Customer (fix spelling / phone / notes)</h2><button onClick={()=>setShowEdit(false)}><X size={18} className="text-slate-400"/></button></div>
+          <form onSubmit={saveEdit} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Name *</label><input value={edName} onChange={e=>setEdName(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" autoFocus /></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Phone (optional)</label><input value={edPhone} onChange={e=>setEdPhone(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" placeholder="03xx-xxxxxxx" /></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Address (optional)</label><input value={edAddress} onChange={e=>setEdAddress(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
+            <div><label className="block text-sm font-medium text-slate-700 mb-1">Notes (optional)</label><input value={edNotes} onChange={e=>setEdNotes(e.target.value)} className="w-full border rounded-lg px-3 py-2 text-sm" /></div>
+            <div className="sm:col-span-2 lg:col-span-4 flex gap-2 items-center flex-wrap">
+              <button disabled={busy} type="submit" className="bg-teal-700 text-white px-4 py-2 rounded-lg text-sm font-medium disabled:opacity-60">{busy?'Saving...':'Save Changes'}</button>
+              <button type="button" onClick={()=>{setShowEdit(false); setErr('');}} className="px-4 py-2 rounded-lg text-sm border border-slate-300">Cancel</button>
+              <span className="text-xs text-slate-500">Changes apply immediately across sales, register, khata, and reports.</span>
+            </div>
+          </form>
+        </div>
+      )}
       {showPay && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
           <div className="flex justify-between mb-3"><h2 className="font-semibold">Receive Udhar Payment</h2><button onClick={()=>setShowPay(false)}><X size={18} className="text-slate-400"/></button></div>
@@ -305,7 +380,12 @@ export default function CustomersPage() {
                   <tr key={c.id} className={(selected===c.id?'bg-teal-50/60 ':'') + (c.is_archived ? 'opacity-75' : '')}>
                     <td className="px-4 py-3"><div className="flex items-center gap-2"><button onClick={()=>setSelected(c.id)} className="text-left font-medium text-slate-800 hover:text-teal-700 underline-offset-2 hover:underline">{c.name}</button>{c.is_archived && <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">Archived</span>}</div><div className="text-[11px] text-slate-500">{c.phone||''}</div></td>
                     <td className={"px-4 py-3 text-right font-semibold " + (c.balance>0?'text-rose-700':'text-emerald-700')}>{formatPKR(c.balance)}</td>
-                    <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1.5 flex-wrap">{c.balance>0.01 && !c.is_archived && <button onClick={()=>openPay(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-teal-300 text-teal-700 hover:bg-teal-50">Receive</button>}{c.is_archived ? (<button disabled={busy} onClick={()=>restoreCustomer(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50">Restore</button>) : (c.balance > 0.01 ? (<span className="text-[11px] px-2 py-1.5 rounded border border-slate-200 text-slate-500 bg-slate-50" title="Outstanding balance must be 0 before archiving">Clear balance to archive</span>) : (<button disabled={busy} onClick={()=>archiveCustomer(c.id)} title="Archive customer (history will be kept)" className="text-xs px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 hover:bg-amber-50">Archive</button>))}</div></td>
+                    <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1.5 flex-wrap">
+                      <button disabled={busy} onClick={()=>openEdit(c)} title="Edit name, phone, address or notes" className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"><Pencil size={12}/>Edit</button>
+                      {c.balance>0.01 && !c.is_archived && <button onClick={()=>openPay(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-teal-300 text-teal-700 hover:bg-teal-50">Receive</button>}
+                      {c.is_archived ? (<button disabled={busy} onClick={()=>restoreCustomer(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50">Restore</button>) : (c.balance > 0.01 ? (<span className="text-[11px] px-2 py-1.5 rounded border border-slate-200 text-slate-500 bg-slate-50" title="Outstanding balance must be 0 before archiving">Clear balance to archive</span>) : (<button disabled={busy} onClick={()=>archiveCustomer(c.id)} title="Archive customer (history will be kept)" className="text-xs px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 hover:bg-amber-50">Archive</button>))}
+                      <button disabled={busy} onClick={()=>deleteCustomer(c.id)} title={c.balance>0.01 ? 'Clear outstanding balance before Delete Permanently' : 'Delete Permanently (history is unlinked, not deleted)'} className={`inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50 ${c.balance>0.01 ? 'opacity-50' : ''}`}><Trash2 size={12}/>Delete Permanently</button>
+                    </div></td>
                   </tr>
                 ))}
                 {filteredCustomers.length === 0 && <tr><td colSpan={3} className="px-4 py-10 text-center text-slate-500">{q ? <>No customer found for &quot;{search}&quot;.</> : (showArchived ? 'No customers found.' : 'No active customers found.')}</td></tr>}
@@ -316,7 +396,7 @@ export default function CustomersPage() {
 
         <div className="bg-white border border-slate-200 rounded-xl shadow-sm overflow-hidden xl:col-span-2">
           <div className="px-5 py-4 border-b border-slate-100 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div><h2 className="font-semibold text-slate-800 flex items-center gap-2"><History size={18} className="text-teal-700"/>Customer Ledger / Khata History</h2><p className="text-xs text-slate-500">{selectedCustomer ? (selectedCustomer.name + (selectedCustomer.phone ? ' ('+selectedCustomer.phone+')' : '') + ' — full date-wise history') : 'Click a customer name to view full history.'}</p></div>
+            <div><h2 className="font-semibold text-slate-800 flex items-center gap-2"><History size={18} className="text-teal-700"/>Customer Ledger / Khata History</h2><p className="text-xs text-slate-500">{selectedCustomer ? (selectedCustomer.name + (selectedCustomer.phone ? ' ('+selectedCustomer.phone+')' : '') + (selectedCustomer.address ? ' • ' + selectedCustomer.address : '') + (selectedCustomer.notes ? ' • ' + selectedCustomer.notes : '') + ' — full date-wise history') : 'Click a customer name to view full history.'}</p></div>
             {selectedCustomer && (<div className="flex items-center gap-2 flex-wrap"><div className="text-sm">Outstanding: <span className="font-bold text-rose-700">{formatPKR(selectedBalance)}</span></div>{waEdited !== null && <button onClick={refreshPreview} className="px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Reset preview</button>}<button onClick={sendCustomerWhatsApp} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-green-300 text-green-700 rounded-lg hover:bg-green-50"><MessageCircle size={15}/>Send on WhatsApp</button></div>)}
           </div>
           {selectedCustomer && (<div className="p-4 border-b border-slate-100 flex flex-col sm:flex-row gap-3"><div><label className="block text-xs text-slate-500 mb-1">From</label><input type="date" value={ledgerFrom} onChange={e=>setLedgerFrom(e.target.value)} className="border rounded-lg px-3 py-2 text-sm" /></div><div><label className="block text-xs text-slate-500 mb-1">To</label><input type="date" value={ledgerTo} onChange={e=>setLedgerTo(e.target.value)} className="border rounded-lg px-3 py-2 text-sm" /></div><div className="flex items-end"><button onClick={()=>{setLedgerFrom(''); setLedgerTo('');}} className="px-3 py-2 text-sm border rounded-lg hover:bg-slate-50">Clear</button></div></div>)}

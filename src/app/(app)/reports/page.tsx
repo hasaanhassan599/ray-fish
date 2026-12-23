@@ -1,7 +1,7 @@
 ﻿"use client";
 import { useEffect, useMemo, useState } from "react";
 import { getMode, loadDb } from "@/lib/db";
-import { calcProfitForRange, totalPaymentsReceived, totalOutstandingUdhar, customerBalance, combinedStockForFish, stockForShopFish } from "@/lib/store";
+import { totalPaymentsReceived, totalOutstandingUdhar, customerBalance, combinedStockForFish, stockForShopFish } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
 
@@ -10,7 +10,7 @@ function startOfMonth(d: string) { return d.slice(0, 7) + "-01"; }
 
 export default function ReportsPage() {
   const [db, setDb] = useState<DemoDB | null>(null);
-  const [tab, setTab] = useState<"pnl" | "sales" | "stock" | "expenses" | "staff" | "udhar">("pnl");
+  const [tab, setTab] = useState<"sales" | "stock" | "expenses" | "staff" | "udhar">("sales");
   const [period, setPeriod] = useState<"daily" | "weekly" | "monthly" | "custom">("daily");
   const [date, setDate] = useState(todayISO());
   const [start, setStart] = useState(todayISO());
@@ -38,9 +38,9 @@ export default function ReportsPage() {
   const r = useMemo(() => {
     if (!db) return null;
     const sid = shopId === "all" ? undefined : shopId;
-    const p = calcProfitForRange(db, start, end, sid);
     const recv = totalPaymentsReceived(db, start, end, sid);
     const sales = db.sales.filter((s: any) => s.sale_date >= start && s.sale_date <= end && (!sid || s.shop_id === sid));
+    const salesTotal = sales.reduce((a: number, s: any) => a + Number(s.total_amount), 0);
     const saleIds = new Set(sales.map((s: any) => s.id));
     const items = db.sale_items.filter((i: any) => saleIds.has(i.sale_id));
     const kgSold = items.reduce((a: number, i: any) => a + Number(i.qty_kg), 0);
@@ -48,8 +48,7 @@ export default function ReportsPage() {
       const ss = sales.filter((s: any) => s.shop_id === sh.id);
       const ids = new Set(ss.map((s: any) => s.id));
       const it = db.sale_items.filter((i: any) => ids.has(i.sale_id));
-      const pp = calcProfitForRange(db, start, end, sh.id);
-      return { name: sh.name, status: sh.status, sales: ss.reduce((a: number, b: any) => a + Number(b.total_amount), 0), kg: it.reduce((a: number, i: any) => a + Number(i.qty_kg), 0), profit: pp.net, count: ss.length };
+      return { name: sh.name, status: sh.status, sales: ss.reduce((a: number, b: any) => a + Number(b.total_amount), 0), kg: it.reduce((a: number, i: any) => a + Number(i.qty_kg), 0), count: ss.length };
     }).filter((x: any) => shopId === "all" ? true : x.name === db.shops.find((s: any) => s.id === shopId)?.name);
     const expenses = db.expenses.filter((e: any) => e.expense_date >= start && e.expense_date <= end && (!sid || e.shop_id === sid));
     const expByCat: Record<string, number> = {};
@@ -68,11 +67,11 @@ export default function ReportsPage() {
       db.shops.forEach((sh: any) => { row[sh.id] = stockForShopFish(db, sh.id, ft.id); });
       return row;
     });
-    return { p, recv, sales, kgSold, shopRows, expenses, expByCat, staffRows, udharSales, collections, customerRows, stockRows };
+    return { salesTotal, recv, sales, kgSold, shopRows, expenses, expByCat, staffRows, udharSales, collections, customerRows, stockRows };
   }, [db, start, end, shopId]);
 
   if (!db || !r) return <div className="text-slate-500">{err || (loading ? "Loading reports..." : "No data available.")}</div>;
-  const tabs = [["pnl", "Profit / Loss"], ["sales", "Sales"], ["stock", "Stock"], ["expenses", "Expenses"], ["staff", "Staff Sales"], ["udhar", "Customer Udhar"]] as const;
+  const tabs = [["sales", "Sales"], ["stock", "Stock"], ["expenses", "Expenses"], ["staff", "Staff Sales"], ["udhar", "Customer Udhar"]] as const;
 
   return (
     <div className="space-y-6">
@@ -129,28 +128,10 @@ export default function ReportsPage() {
           <div className="text-sm text-slate-500">Period: {start} to {end} • Shop: {shopId === "all" ? "All Shops (Combined)" : db.shops.find((s: any) => s.id === shopId)?.name}</div>
         </div>
 
-        {tab === "pnl" && (
-          <div className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Sales Revenue</div><div className="text-xl font-bold">{formatPKR(r.p.revenue)}</div></div>
-              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Cost of Fish Sold</div><div className="text-xl font-bold text-amber-700">{formatPKR(r.p.cogs)}</div></div>
-              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Expenses</div><div className="text-xl font-bold text-amber-700">{formatPKR(r.p.expenseTotal)}</div></div>
-              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Wastage Cost</div><div className="text-xl font-bold text-amber-700">{formatPKR(r.p.wastageCost)}</div></div>
-              <div className={`p-4 rounded-lg border ${r.p.net >= 0 ? "bg-emerald-50 border-emerald-200" : "bg-rose-50 border-rose-200"}`}><div className="text-xs text-slate-500">Net Profit / Loss</div><div className={`text-xl font-bold ${r.p.net >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{formatPKR(r.p.net)}</div></div>
-            </div>
-            <div className="text-sm text-slate-600 bg-slate-50 border rounded-lg p-3">Formula: <span className="font-mono">Net Profit = Sales Revenue - Cost of Fish Sold - Expenses - Wastage</span></div>
-            <div className="overflow-x-auto">
-              <table className="w-full text-sm"><thead className="bg-slate-50"><tr><th className="text-left px-3 py-2">Shop</th><th className="text-right px-3 py-2">Sales</th><th className="text-right px-3 py-2">KG Sold</th><th className="text-right px-3 py-2">Net Profit/Loss</th></tr></thead>
-                <tbody className="divide-y">{r.shopRows.map((s: any) => <tr key={s.name}><td className="px-3 py-2">{s.name} {s.status === "inactive" && <span className="text-xs text-slate-400">(inactive)</span>}</td><td className="px-3 py-2 text-right">{formatPKR(s.sales)}</td><td className="px-3 py-2 text-right">{formatKG(s.kg)}</td><td className={`px-3 py-2 text-right font-medium ${s.profit >= 0 ? "text-emerald-700" : "text-rose-700"}`}>{formatPKR(s.profit)}</td></tr>)}</tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
         {tab === "sales" && (
           <div className="space-y-4">
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Total Sales</div><div className="text-xl font-bold">{formatPKR(r.p.revenue)}</div></div>
+              <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Total Sales</div><div className="text-xl font-bold">{formatPKR(r.salesTotal)}</div></div>
               <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">KG Sold</div><div className="text-xl font-bold">{formatKG(r.kgSold)}</div></div>
               <div className="p-4 rounded-lg bg-slate-50 border"><div className="text-xs text-slate-500">Payments Received (non-udhar)</div><div className="text-xl font-bold text-emerald-700">{formatPKR(r.recv)}</div></div>
             </div>
@@ -169,7 +150,7 @@ export default function ReportsPage() {
 
         {tab === "expenses" && (
           <div className="space-y-4">
-            <div className="p-4 rounded-lg bg-slate-50 border inline-block"><div className="text-xs text-slate-500">Total Expenses</div><div className="text-xl font-bold">{formatPKR(r.p.expenseTotal)}</div></div>
+            <div className="p-4 rounded-lg bg-slate-50 border inline-block"><div className="text-xs text-slate-500">Total Expenses</div><div className="text-xl font-bold">{formatPKR(r.expenses.reduce((a: number, e: any) => a + Number(e.amount), 0))}</div></div>
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
               <div>
                 <h3 className="font-medium mb-2">By Category</h3>

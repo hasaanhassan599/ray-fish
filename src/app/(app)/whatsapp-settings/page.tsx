@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadDb } from "@/lib/db";
 import {
-  calcProfitForRange,
   paymentsByMethod,
   totalOutstandingUdhar,
   combinedStockForFish,
@@ -226,7 +225,8 @@ export default function WhatsAppSettingsPage() {
         return `${shop.name}: ${formatPKR(total)}`;
       })
       .join("\n");
-    const p = calcProfitForRange(db, date, date);
+    const totalSales = db.sales.filter((x: any) => x.sale_date === date).reduce((a: number, b: any) => a + Number(b.total_amount || 0), 0);
+    const totalExpenses = db.expenses.filter((x: any) => x.expense_date === date).reduce((a: number, b: any) => a + Number(b.amount || 0), 0);
     const pm = paymentsByMethod(db, date, date);
     const udhar = totalOutstandingUdhar(db);
     const stockLines = db.fish_types
@@ -234,7 +234,7 @@ export default function WhatsAppSettingsPage() {
       .join("\n");
 
     const biz = (s.businessName || "Ray International Fish Trader").toUpperCase();
-    return `${biz} - DAILY REPORT\n\nDate: ${date}\n\nSHOP-WISE SALES:\n${shopLines}\n\nTOTAL SALES: ${formatPKR(p.revenue + p.arat)}\n\nTOTAL EXPENSES: ${formatPKR(p.expenseTotal)}\n\nFISH COST: ${formatPKR(p.cogs)}\n\nNET PROFIT/LOSS: ${formatPKR(p.net)}\n\nCUSTOMER UDHAR: ${formatPKR(udhar)}\n\nPAYMENTS RECEIVED:\nCash: ${formatPKR(pm.cash)}\nJazzCash: ${formatPKR(pm.jazzcash)}\nEasypaisa: ${formatPKR(pm.easypaisa)}\nBank: ${formatPKR(pm.bank_transfer)}\n\nREMAINING COMBINED STOCK:\n${stockLines}`;
+    return `${biz} - DAILY REPORT\n\nDate: ${date}\n\nSHOP-WISE SALES:\n${shopLines}\n\nTOTAL SALES: ${formatPKR(totalSales)}\n\nTOTAL EXPENSES: ${formatPKR(totalExpenses)}\n\nCUSTOMER UDHAR: ${formatPKR(udhar)}\n\nPAYMENTS RECEIVED:\nCash: ${formatPKR(pm.cash)}\nJazzCash: ${formatPKR(pm.jazzcash)}\nEasypaisa: ${formatPKR(pm.easypaisa)}\nBank: ${formatPKR(pm.bank_transfer)}\n\nREMAINING COMBINED STOCK:\n${stockLines}`;
   }
 
   async function generatePreview() {

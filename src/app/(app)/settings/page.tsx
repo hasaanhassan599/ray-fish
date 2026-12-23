@@ -6,6 +6,7 @@ import { resetDemo, loadDemo, saveDemo, loadSettings, saveSettings, defaultSetti
 import type { DemoDB, AppSettings } from '@/lib/store';
 import { isSupabaseConfigured } from '@/lib/supabase-browser';
 import BrandLogo from '@/components/BrandLogo';
+import DemoMigration from '@/components/DemoMigration';
 
 export default function SettingsPage() {
   const [msg, setMsg] = useState('');
@@ -176,13 +177,15 @@ export default function SettingsPage() {
             <ol className="list-decimal pl-5 space-y-1">
               <li>Create a free Supabase project.</li>
               <li>Copy <code>.env.example</code> to <code>.env.local</code> and fill in your project URL and anon key.</li>
-              <li>Run SQL migrations from <code>supabase/migrations/</code> in Supabase SQL Editor (001, 002, 003).</li>
+              <li>Run SQL migrations from <code>supabase/migrations/</code> in Supabase SQL Editor (001-005).</li>
               <li>Create a user in Supabase Auth, then add a matching row in <code>app_users</code> table with role <code>admin</code>.</li>
               <li>Restart the app (<code>npm run dev</code>).</li>
             </ol>
           </div>
         )}
       </div>
+
+      <DemoMigration onDone={() => { loadDb().then(setDb).catch(() => {}); }} />
 
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
         <h2 className="font-semibold text-slate-800">Demo Data (safe)</h2>
@@ -199,7 +202,6 @@ export default function SettingsPage() {
           <li>No fixed shop limit. Shops can be activated/deactivated anytime (names editable here).</li>
           <li>Inactive shops cannot receive new sales, but historical records remain.</li>
           <li>Financial transactions are never hard-deleted by the app.</li>
-          <li>Net Profit = Sales Revenue (incl. Arat) - Cost of Fish Sold - Expenses - Wastage Cost.</li>
           <li>Udhar (credit) is counted as due, not as received cash.</li>
           <li>Stock selling is not restricted; Stock page shows auto-calculated unloaded/sold/malmunde summary.</li>
         </ul>
