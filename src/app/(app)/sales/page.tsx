@@ -392,7 +392,7 @@ export default function SalesPage() {
           <h1 className="text-2xl font-bold text-slate-900">Sales</h1>
           <p className="text-sm text-slate-500">Record fish sales (KG × rate). Optional +10% wholesale/arat is added to billed total. Stock deducts actual KG only. Full history saved below.</p>
         </div>
-        <div className="flex gap-2"><button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button><button onClick={openNew} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />New Sale</button></div>
+        <div className="flex gap-2"><button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2 rounded-lg text-sm"><RefreshCw size={16} className={loading?'animate-spin':''}/>Refresh</button><button onClick={openNew} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded-lg text-sm font-medium"><Plus size={18} />New Sale</button></div>
       </div>
 
       {showForm && (
@@ -536,11 +536,11 @@ export default function SalesPage() {
       )}
 
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col gap-3 lg:flex-row lg:items-end">
-        <div><label className="block text-xs font-medium text-slate-600 mb-1">Date (exact)</label><input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div><label className="block text-xs font-medium text-slate-600 mb-1">From</label><input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div><label className="block text-xs font-medium text-slate-600 mb-1">To</label><input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-        <div><label className="block text-xs font-medium text-slate-600 mb-1">Shop</label><select value={filterShop} onChange={e => setFilterShop(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-        <div><label className="block text-xs font-medium text-slate-600 mb-1">Type</label><select value={filterType} onChange={e => setFilterType(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Types</option><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option><option value="udhar">Udhar / Credit</option><option value="split">Split Payment</option></select></div>
+        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Date (exact)</label><input type="date" value={filterDate} onChange={e => setFilterDate(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
+        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">From</label><input type="date" value={filterFrom} onChange={e => setFilterFrom(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
+        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">To</label><input type="date" value={filterTo} onChange={e => setFilterTo(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
+        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Shop</label><select value={filterShop} onChange={e => setFilterShop(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+        <div className="min-w-0"><label className="block text-xs font-medium text-slate-600 mb-1">Type</label><select value={filterType} onChange={e => setFilterType(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Types</option><option value="cash">Cash</option><option value="jazzcash">JazzCash</option><option value="easypaisa">Easypaisa</option><option value="bank_transfer">Bank Transfer</option><option value="udhar">Udhar / Credit</option><option value="split">Split Payment</option></select></div>
         <div className="flex items-end gap-2">
           <button onClick={() => { setFilterDate(""); setFilterFrom(""); setFilterTo(""); setFilterShop("all"); setFilterType("all"); }} className="px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50">Clear</button>
         </div>
@@ -585,7 +585,7 @@ export default function SalesPage() {
                     <td className="px-4 py-3 text-slate-600 max-w-[240px] truncate" title={payLabel}>{payLabel}</td>
                     <td className="px-4 py-3 text-right text-rose-700">{formatPKR(s.amount_due)}</td>
                     <td className="px-4 py-3"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${s.payment_status === "paid" ? "bg-emerald-100 text-emerald-700" : s.payment_status === "partial" ? "bg-amber-100 text-amber-700" : "bg-rose-100 text-rose-700"}`}>{s.payment_status}</span></td>
-                    <td className="px-4 py-3 text-right"><div className="inline-flex items-center gap-2"><button onClick={() => setViewSaleId(s.id)} className="text-teal-700 hover:underline text-xs">View</button><button onClick={() => openEditSale(s)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"><Pencil size={13}/>Edit</button></div></td>
+                    <td className="px-4 py-3 text-right"><div className="inline-flex items-center justify-end gap-1.5"><button onClick={() => setViewSaleId(s.id)} className="px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50 text-teal-700">View</button><button onClick={() => openEditSale(s)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"><Pencil size={13}/>Edit</button></div></td>
                   </tr>
                 );
               })}

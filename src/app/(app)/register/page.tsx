@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment, updateExpense, updateMalmunde, updateSale, updateSaleItem, updateStockMovement, reapplyUdharPayment, insertStockMovement, updateCustomerDue, recomputeDuesForCustomers, customerIdForSupabase } from "@/lib/db";
+import { getMode, loadDb, insertSaleBundle, insertMalmunde, insertExpense, insertCustomer, recordUdharPayment, updateExpense, updateMalmunde, updateSale, updateSaleItem, updateStockMovement, reapplyUdharPayment, insertStockMovement, updateCustomerDue, recomputeDuesForCustomers, customerIdForSupabase, deleteRegisterEntry } from "@/lib/db";
 import { saveDemo, uid, avgCostPerKg, customerBalance, dailyCashSummary, findCustomerByName, recomputeDuesDemo } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
@@ -381,6 +381,43 @@ export default function RegisterPage() {
   }
 
 
+  async function removeRegRow(row: RegRow) {
+    if (!db) return;
+    if (!confirm(`DELETE this ${row.kind} entry?\n\n${row.date} • ${row.shop} • ${formatPKR(row.total)}\n\nThe entry will be permanently removed${mode === 'supabase' ? ' from Supabase' : ' from local demo data'}. Linked sale stock, cash totals and customer udhar balances will be reversed/recalculated. This cannot be undone.`)) return;
+    setBusy(true); setErr(""); setOk("");
+    try {
+      if (mode === "supabase") {
+        await deleteRegisterEntry(row.kind as "Sale" | "Expense" | "Malmunde" | "Udhar Rcpt", row.key);
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        const id = row.key;
+        if (row.kind === "Sale") {
+          const s: any = next.sales.find((x: any) => x.id === id);
+          const custId = s?.customer_id || "c_walkin";
+          next.sales = next.sales.filter((x: any) => x.id !== id) as any;
+          next.sale_items = next.sale_items.filter((x: any) => x.sale_id !== id) as any;
+          next.payments = next.payments.filter((x: any) => x.sale_id !== id) as any;
+          next.customer_dues = next.customer_dues.filter((x: any) => x.sale_id !== id) as any;
+          next.stock_movements = next.stock_movements.filter((x: any) => x.related_sale_id !== id) as any;
+          recomputeDuesDemo(next, [custId]);
+        } else if (row.kind === "Expense") {
+          next.expenses = next.expenses.filter((x: any) => x.id !== id) as any;
+        } else if (row.kind === "Malmunde") {
+          next.malmunde_entries = (next.malmunde_entries || []).filter((x: any) => x.id !== id) as any;
+        } else if (row.kind === "Udhar Rcpt") {
+          const p: any = next.payments.find((x: any) => x.id === id);
+          const custId = p?.customer_id || "c_walkin";
+          next.payments = next.payments.filter((x: any) => x.id !== id) as any;
+          recomputeDuesDemo(next, [custId]);
+        }
+        persist(next);
+      }
+      setOk(`${row.kind} deleted. Stock, totals and customer balances refreshed.`);
+    } catch (e: any) { setErr(e?.message || "Could not delete register entry."); }
+    finally { setBusy(false); }
+  }
+
   function openEdit(row: RegRow) {
     if (!db) return;
     if (row.kind === "Expense") {
@@ -507,21 +544,21 @@ export default function RegisterPage() {
 
       {/* top controls */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col gap-3 sm:flex-row sm:items-end">
-        <div>
+        <div className="min-w-0">
           <label className={labelCls}>Date (for entry)</label>
-          <input type="date" value={date} onChange={e => setDate(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          <input type="date" value={date} onChange={e => setDate(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" />
         </div>
-        <div>
+        <div className="min-w-0">
           <label className={labelCls}>Shop (for entry)</label>
-          <select value={shopId} onChange={e => setShopId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm min-w-[180px]">
+          <select value={shopId} onChange={e => setShopId(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm sm:min-w-[180px]">
             <option value="">Select shop</option>
             {activeShops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
         </div>
-        <div className="flex gap-2 sm:ml-auto items-center">
+        <div className="flex flex-wrap gap-2 sm:ml-auto items-center">
           <button onClick={() => refresh()} className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg text-sm border border-slate-300 hover:bg-slate-50"><RefreshCw size={15} className={loading?'animate-spin':''}/>Refresh</button>
-          <button onClick={() => setEntryMode("sheet")} className={`px-3 py-2 rounded-lg text-sm border ${entryMode==='sheet'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Fast Sheet Entry</button>
-          <button onClick={() => setEntryMode("single")} className={`px-3 py-2 rounded-lg text-sm border ${entryMode==='single'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Single Entry</button>
+          <button onClick={() => setEntryMode("sheet")} className={`px-3 py-2 rounded-lg text-sm font-medium border ${entryMode==='sheet'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Fast Sheet Entry</button>
+          <button onClick={() => setEntryMode("single")} className={`px-3 py-2 rounded-lg text-sm font-medium border ${entryMode==='single'?'bg-teal-700 text-white border-teal-700':'border-slate-300 hover:bg-slate-50'}`}>Single Entry</button>
         </div>
       </div>
 
@@ -535,7 +572,7 @@ export default function RegisterPage() {
               <h2 className="font-semibold text-slate-800">Fast Register Sheet (multi-row)</h2>
               <p className="text-xs text-slate-500">Type rows like your paper register. Use Tab to move. Choose row type per line. Arat auto-calculates for sales.</p>
             </div>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
               <button onClick={addRow} className="inline-flex items-center gap-1.5 px-3 py-2 text-sm border border-slate-300 rounded-lg hover:bg-slate-50"><Plus size={16}/>Add Row</button>
               <button onClick={saveAllRows} disabled={busy} className="inline-flex items-center gap-1.5 px-4 py-2 text-sm bg-teal-700 hover:bg-teal-800 text-white rounded-lg font-medium disabled:opacity-60"><Save size={16}/>{busy?"Saving...":"Save All Register Entries"}</button>
             </div>
@@ -544,17 +581,17 @@ export default function RegisterPage() {
             <table className="w-full text-sm min-w-[1280px]">
               <thead className="bg-slate-50 text-slate-600">
                 <tr>
-                  <th className="text-left px-2 py-2">#</th>
-                  <th className="text-left px-2 py-2">Row Type</th>
-                  <th className="text-left px-2 py-2">Fish / Category</th>
-                  <th className="text-left px-2 py-2">Size / Desc</th>
-                  <th className="text-right px-2 py-2">KG</th>
-                  <th className="text-right px-2 py-2">1 KG Rate</th>
-                  <th className="text-center px-2 py-2">+10% Arat</th>
-                  <th className="text-right px-2 py-2">Base / +Arat / Final</th>
-                  <th className="text-left px-2 py-2">Payment / Method</th>
-                  <th className="text-left px-2 py-2">Customer / Notes</th>
-                  <th className="px-2 py-2"></th>
+                  <th className="text-left px-2.5 py-2.5">#</th>
+                  <th className="text-left px-2.5 py-2.5">Row Type</th>
+                  <th className="text-left px-2.5 py-2.5">Fish / Category</th>
+                  <th className="text-left px-2.5 py-2.5">Size / Desc</th>
+                  <th className="text-right px-2.5 py-2.5">KG</th>
+                  <th className="text-right px-2.5 py-2.5">1 KG Rate</th>
+                  <th className="text-center px-2.5 py-2.5">+10% Arat</th>
+                  <th className="text-right px-2.5 py-2.5">Base / +Arat / Final</th>
+                  <th className="text-left px-2.5 py-2.5">Payment / Method</th>
+                  <th className="text-left px-2.5 py-2.5">Customer / Notes</th>
+                  <th className="px-2.5 py-2.5"></th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
@@ -696,13 +733,13 @@ export default function RegisterPage() {
 
       {/* view past register */}
       <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm flex flex-col sm:flex-row gap-3 sm:items-end">
-        <div>
+        <div className="min-w-0">
           <label className={labelCls}>View Date</label>
-          <input type="date" value={dateFilter} onChange={e => setDateFilter(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" />
+          <input type="date" value={dateFilter} onChange={e => setDateFilter(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" />
         </div>
-        <div>
+        <div className="min-w-0">
           <label className={labelCls}>View Shop</label>
-          <select value={shopFilter} onChange={e => setShopFilter(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm min-w-[160px]">
+          <select value={shopFilter} onChange={e => setShopFilter(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm sm:min-w-[160px]">
             <option value="all">All Shops</option>
             {db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
           </select>
@@ -745,7 +782,7 @@ export default function RegisterPage() {
                   <td className="px-4 py-3 text-right text-amber-700">{r.arat ? formatPKR(r.arat) : "-"}</td>
                   <td className="px-4 py-3 text-right font-medium">{formatPKR(r.total)}</td>
                   <td className="px-4 py-3 capitalize text-slate-700">{r.status || "-"}</td>
-                  <td className="px-4 py-3 text-right"><button onClick={()=>openEdit(r)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700"><Pencil size={13}/>Edit</button></td>
+                  <td className="px-4 py-3 text-right"><div className="inline-flex items-center justify-end gap-1.5 flex-wrap"><button disabled={busy} onClick={()=>openEdit(r)} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-slate-300 rounded-lg hover:bg-slate-50 text-slate-700 font-medium disabled:opacity-50"><Pencil size={13}/>Edit</button><button disabled={busy} onClick={()=>removeRegRow(r)} title={`Delete ${r.kind} entry`} className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs border border-rose-200 rounded-lg text-rose-700 hover:bg-rose-50 font-medium disabled:opacity-50"><Trash2 size={13}/>Delete</button></div></td>
                 </tr>
               ))}
               {regRows.length === 0 && <tr><td colSpan={11} className="px-4 py-10 text-center text-slate-500">No register entries for this date/filter.</td></tr>}

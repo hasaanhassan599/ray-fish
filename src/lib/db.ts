@@ -463,6 +463,106 @@ export async function deleteCustomerPermanently(id: string) {
   }
 }
 
+const OPTIONAL_TABLES = new Set(["malmunde_entries", "beopari_suppliers", "beopari_entries"]);
+
+function isMissingTableError(e: any) {
+  const msg = String(errMsg(e)).toLowerCase();
+  return msg.includes("could not find") || msg.includes("does not exist") || msg.includes("schema cache");
+}
+
+function isNotNullError(e: any) {
+  const msg = String(errMsg(e)).toLowerCase();
+  return msg.includes("not-null") || msg.includes("not null");
+}
+
+function isRlsError(e: any) {
+  return String(errMsg(e)).toLowerCase().includes("row-level security");
+}
+
+/** Delete a shop while keeping linked financial history (shop_id -> null).
+ *  Requires migration 006_shop_delete_set_null.sql to allow NULL shop_id. */
+export async function deleteShop(id: string) {
+  const sb = getSupabase();
+  await ensureUuidLookup();
+  const shopId = resolveDbId("shops", id);
+  if (!shopId) throw new Error("Invalid shop ID.");
+  const unlinks: [string, string][] = [
+    ["sales", "shop_id"],
+    ["expenses", "shop_id"],
+    ["stock_movements", "shop_id"],
+    ["stock_movements", "related_shop_id"],
+    ["payments", "shop_id"],
+    ["customer_dues", "shop_id"],
+    ["purchases", "shop_id"],
+    ["staff", "default_shop_id"],
+    ["app_users", "shop_id"],
+    ["malmunde_entries", "shop_id"],
+    ["beopari_entries", "shop_id"],
+  ];
+  for (const [table, col] of unlinks) {
+    const u = await sb.from(table).update({ [col]: null }).eq(col, shopId);
+    if (u.error) {
+      if (OPTIONAL_TABLES.has(table) && isMissingTableError(u.error)) continue;
+      if (isNotNullError(u.error)) {
+        throw new Error(`Your Supabase schema still requires ${table}.${col}. Run supabase/migrations/006_shop_delete_set_null.sql in the Supabase SQL Editor, then retry.`);
+      }
+      throw new Error(`${table}: ${errMsg(u.error)}`);
+    }
+  }
+  const d = await sb.from("shops").delete().eq("id", shopId);
+  if (d.error) {
+    const msg = errMsg(d.error);
+    throw new Error(isRlsError(d.error) ? `${msg} (Only a Supabase admin can delete shops.)` : msg);
+  }
+}
+
+/** Delete one saved register row and reverse its stock / udhar effect. */
+export async function deleteRegisterEntry(kind: "Sale" | "Expense" | "Malmunde" | "Udhar Rcpt", id: string) {
+  const sb = getSupabase();
+  await ensureUuidLookup();
+  const uuid = cleanUuid(id);
+  if (!uuid) throw new Error("Invalid register entry ID.");
+
+  const del = async (table: string) => {
+    const r = await sb.from(table).delete().eq("id", uuid);
+    if (r.error) {
+      const msg = errMsg(r.error);
+      if (table === "malmunde_entries" && isMissingTableError(r.error)) {
+        throw new Error("Malmunde table is missing in Supabase. Run migration 005 first.");
+      }
+      throw new Error(isRlsError(r.error) ? `${msg} (Only a Supabase admin can delete register entries.)` : `${table}: ${msg}`);
+    }
+  };
+  const delWhere = async (table: string, col: string, val: string) => {
+    const r = await sb.from(table).delete().eq(col, val);
+    if (r.error) {
+      const msg = errMsg(r.error);
+      throw new Error(isRlsError(r.error) ? `${msg} (Only a Supabase admin can delete register entries.)` : `${table}: ${msg}`);
+    }
+  };
+
+  if (kind === "Sale") {
+    const sale = await must(sb.from("sales").select("customer_id").eq("id", uuid).maybeSingle());
+    const customerId = sale?.customer_id || null;
+    // Remove dependent rows first so stock, cash and udhar are fully reversed.
+    await delWhere("payments", "sale_id", uuid);
+    await delWhere("stock_movements", "related_sale_id", uuid);
+    await delWhere("sale_items", "sale_id", uuid);
+    await delWhere("customer_dues", "sale_id", uuid);
+    await del("sales");
+    if (customerId) await recomputeDuesForCustomers([customerId]);
+  } else if (kind === "Expense") {
+    await del("expenses");
+  } else if (kind === "Malmunde") {
+    await del("malmunde_entries");
+  } else if (kind === "Udhar Rcpt") {
+    const pay = await must(sb.from("payments").select("customer_id").eq("id", uuid).maybeSingle());
+    const customerId = pay?.customer_id || null;
+    await del("payments");
+    if (customerId) await recomputeDuesForCustomers([customerId]);
+  }
+}
+
 /** One-click restore of saved local Demo (localStorage) data into Supabase.
  *  Maps demo IDs to real Supabase UUIDs, converts "c_walkin" to null, and
  *  matches existing rows by name/signature so repeat imports never duplicate. */

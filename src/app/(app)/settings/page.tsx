@@ -177,7 +177,7 @@ export default function SettingsPage() {
             <ol className="list-decimal pl-5 space-y-1">
               <li>Create a free Supabase project.</li>
               <li>Copy <code>.env.example</code> to <code>.env.local</code> and fill in your project URL and anon key.</li>
-              <li>Run SQL migrations from <code>supabase/migrations/</code> in Supabase SQL Editor (001-005).</li>
+              <li>Run SQL migrations from <code>supabase/migrations/</code> in Supabase SQL Editor (001-006).</li>
               <li>Create a user in Supabase Auth, then add a matching row in <code>app_users</code> table with role <code>admin</code>.</li>
               <li>Restart the app (<code>npm run dev</code>).</li>
             </ol>
@@ -201,7 +201,7 @@ export default function SettingsPage() {
         <ul className="list-disc pl-5 text-sm text-slate-600 space-y-1">
           <li>No fixed shop limit. Shops can be activated/deactivated anytime (names editable here).</li>
           <li>Inactive shops cannot receive new sales, but historical records remain.</li>
-          <li>Financial transactions are never hard-deleted by the app.</li>
+          <li>Financial history is preserved by default; explicit Delete actions in Shops and Register remove only the chosen record (with stock and udhar recalculation).</li>
           <li>Udhar (credit) is counted as due, not as received cash.</li>
           <li>Stock selling is not restricted; Stock page shows auto-calculated unloaded/sold/malmunde summary.</li>
         </ul>

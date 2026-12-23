@@ -7,7 +7,6 @@ import { formatPKR, formatKG, todayISO } from "@/lib/format";
 import type { DemoDB } from "@/lib/store";
 import BrandLogo from "@/components/BrandLogo";
 import { RefreshCw } from "lucide-react";
-import DemoMigration from "@/components/DemoMigration";
 
 export default function DashboardPage() {
   const [db, setDb] = useState<DemoDB | null>(null);
@@ -76,18 +75,17 @@ export default function DashboardPage() {
           <h1 className="text-2xl font-bold text-slate-900">Dashboard</h1>
           <p className="text-sm text-slate-500">Business overview (Pakistan / PKR)</p>
         </div>
-        <div className="flex flex-wrap gap-2 items-end">
-          <button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 px-3 py-2 rounded-lg text-sm"><RefreshCw size={15} className={loading?'animate-spin':''}/>Refresh</button>
-          <div><label className="block text-xs text-slate-500 mb-1">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
-          <div><label className="block text-xs text-slate-500 mb-1">Shop</label><select value={shopId} onChange={(e) => setShopId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
-          <div><label className="block text-xs text-slate-500 mb-1">Fish (stock)</label><select value={fishId} onChange={(e) => setFishId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Fish</option>{db.fish_types.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></div>
-          <div><label className="block text-xs text-slate-500 mb-1">Staff (sales)</label><select value={staffId} onChange={(e) => setStaffId(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Staff</option>{db.staff.map((s: any) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select></div>
+        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 items-end">
+          <button onClick={refresh} className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2 rounded-lg text-sm"><RefreshCw size={15} className={loading?'animate-spin':''}/>Refresh</button>
+          <div className="min-w-0"><label className="block text-xs text-slate-500 mb-1">Date</label><input type="date" value={date} onChange={(e) => setDate(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm" /></div>
+          <div className="min-w-0"><label className="block text-xs text-slate-500 mb-1">Shop</label><select value={shopId} onChange={(e) => setShopId(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Shops</option>{db.shops.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></div>
+          <div className="min-w-0"><label className="block text-xs text-slate-500 mb-1">Fish (stock)</label><select value={fishId} onChange={(e) => setFishId(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Fish</option>{db.fish_types.map((f: any) => <option key={f.id} value={f.id}>{f.name}</option>)}</select></div>
+          <div className="min-w-0"><label className="block text-xs text-slate-500 mb-1">Staff (sales)</label><select value={staffId} onChange={(e) => setStaffId(e.target.value)} className="w-full sm:w-auto border border-slate-300 rounded-lg px-3 py-2 text-sm"><option value="all">All Staff</option>{db.staff.map((s: any) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select></div>
         </div>
       </div>
       {err && <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded p-2.5">{err}</div>}
       {mode === "demo" && (<div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800"><strong>Demo mode:</strong> data is stored in your browser only. Connect Supabase to store real business data and sync across devices.</div>)}
       {mode === "supabase" && (<div className="rounded-lg border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800"><strong>Supabase mode:</strong> data loads from Supabase. Changes made on other devices appear after Refresh/reload.</div>)}
-      <DemoMigration compact />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
         <StatCard title="Today's Sales" value={formatPKR(stats!.salesTotal)} sub={`${stats!.salesCount} sale(s)`} tone="blue" />
@@ -119,7 +117,7 @@ export default function DashboardPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
           <h2 className="font-semibold text-slate-800 mb-3">Shop-wise (Selected Date)</h2>
-          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-slate-500 border-b"><th className="py-2 pr-2 font-medium">Shop</th><th className="py-2 pr-2 font-medium text-right">Sales</th><th className="py-2 pr-2 font-medium text-right">Expenses</th><th className="py-2 font-medium text-right">Sales Count</th></tr></thead><tbody>{stats!.shopBreakdown.map((s: any) => (<tr key={s.name} className="border-b last:border-0"><td className="py-2 pr-2">{s.name}</td><td className="py-2 pr-2 text-right">{formatPKR(s.sales)}</td><td className="py-2 pr-2 text-right">{formatPKR(s.expense)}</td><td className="py-2 text-right font-medium">{s.count}</td></tr>))}{stats!.shopBreakdown.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-slate-400">No shops yet.</td></tr>}</tbody></table></div>
+          <div className="overflow-x-auto"><table className="w-full text-sm"><thead><tr className="text-left text-slate-500 border-b"><th className="px-2 py-2.5 font-medium">Shop</th><th className="px-2 py-2.5 font-medium text-right">Sales</th><th className="px-2 py-2.5 font-medium text-right">Expenses</th><th className="px-2 py-2.5 font-medium text-right">Sales Count</th></tr></thead><tbody>{stats!.shopBreakdown.map((s: any) => (<tr key={s.name} className="border-b last:border-0 hover:bg-slate-50/60"><td className="px-2 py-2.5 font-medium text-slate-800">{s.name}</td><td className="px-2 py-2.5 text-right">{formatPKR(s.sales)}</td><td className="px-2 py-2.5 text-right">{formatPKR(s.expense)}</td><td className="px-2 py-2.5 text-right font-medium">{s.count}</td></tr>))}{stats!.shopBreakdown.length === 0 && <tr><td colSpan={4} className="py-4 text-center text-slate-400">No shops yet.</td></tr>}</tbody></table></div>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm">
           <h2 className="font-semibold text-slate-800 mb-3">Remaining Stock (Combined)</h2>

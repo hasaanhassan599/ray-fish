@@ -4,7 +4,7 @@ import { getMode, loadDb, insertCustomer, updateCustomer, recordUdharPayment, de
 import { saveDemo, uid, totalOutstandingUdhar, customerBalance, recomputeDuesDemo, waLink, normalizeWaPhone, loadSettings, findCustomerByName, buildUdharWhatsAppMessage, defaultUdharWaParts } from '@/lib/store';
 import type { DemoDB } from '@/lib/store';
 import { formatPKR, todayISO } from '@/lib/format';
-import { Plus, X, Wallet, History, Search, Copy, MessageCircle, RefreshCw, Pencil, Trash2 } from 'lucide-react';
+import { Plus, X, Wallet, History, Search, Copy, MessageCircle, RefreshCw, Pencil, Trash2, Archive, RotateCcw } from 'lucide-react';
 import CustomerSearch from '@/components/CustomerSearch';
 
 function cleanKg(n: number) {
@@ -55,6 +55,7 @@ export default function CustomersPage() {
   const [waRecentCount, setWaRecentCount] = useState<number>(3);
   const [waSelectedKeys, setWaSelectedKeys] = useState<string[]>([]);
   const [waEdited, setWaEdited] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ id: string; top: number; left: number } | null>(null);
   const mode = getMode();
 
   async function refresh() {
@@ -64,7 +65,26 @@ export default function CustomersPage() {
     finally { setLoading(false); }
   }
   useEffect(()=>{ refresh(); },[]);
+  useEffect(() => {
+    if (!menu) return;
+    const close = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', close);
+    window.addEventListener('scroll', close, true);
+    return () => { window.removeEventListener('keydown', onKey); window.removeEventListener('resize', close); window.removeEventListener('scroll', close, true); };
+  }, [menu]);
   function persist(n:DemoDB){ setDb({...n}); saveDemo(n); }
+
+  function toggleMenu(id: string, e: React.MouseEvent<HTMLButtonElement>) {
+    if (menu?.id === id) { setMenu(null); return; }
+    const r = e.currentTarget.getBoundingClientRect();
+    const width = 224, height = 220;
+    const left = Math.max(8, Math.min(r.right - width, (typeof window !== 'undefined' ? window.innerWidth : 1200) - width - 8));
+    const vh = typeof window !== 'undefined' ? window.innerHeight : 800;
+    const top = r.bottom + height + 8 > vh ? Math.max(8, r.top - height - 4) : r.bottom + 4;
+    setMenu({ id, top, left });
+  }
 
   async function addCustomer(e:React.FormEvent){
     e.preventDefault(); if(!db) return; setErr(''); setDupCustomerId(null);
@@ -301,6 +321,7 @@ export default function CustomersPage() {
   const selectedCustomer = selected ? db.customers.find(c=>c.id===selected) : null;
   const selectedBalance = selectedCustomer ? customerBalance(db, selectedCustomer.id) : 0;
   const waMessage = selectedCustomer ? (waEdited ?? buildMessage(selectedRows)) : '';
+  const menuCustomer = menu ? customers.find(c => c.id === menu.id) || null : null;
 
   return (
     <div className="space-y-6">
@@ -310,9 +331,9 @@ export default function CustomersPage() {
           <p className="text-sm text-slate-500">Fast search for 400-500 customers. Open any khata, select entries, preview, then send manually on WhatsApp. {mode==='supabase' ? <span className="text-emerald-700 font-medium">Synced via Supabase (cross-device).</span> : <span className="text-amber-700 font-medium">Demo mode (local browser only).</span>}</p>
         </div>
         <div className="flex gap-2 flex-wrap">
-          <button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2.5 rounded-lg text-sm"><RefreshCw size={16} className={busy||loading?'animate-spin':''}/>Refresh</button>
-          <button onClick={()=>setShowAdd(true)} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18}/>Add Customer</button>
-          <button onClick={()=>openPay()} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Wallet size={18}/>Receive Payment</button>
+          <button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2 rounded-lg text-sm"><RefreshCw size={16} className={busy||loading?'animate-spin':''}/>Refresh</button>
+          <button onClick={()=>setShowAdd(true)} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3.5 py-2 rounded-lg text-sm font-medium"><Plus size={18}/>Add Customer</button>
+          <button onClick={()=>openPay()} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-3.5 py-2 rounded-lg text-sm font-medium"><Wallet size={18}/>Receive Payment</button>
         </div>
       </div>
       {err && <div className="text-sm text-red-700 bg-red-50 border border-red-100 rounded p-2.5">{err}</div>}
@@ -374,18 +395,21 @@ export default function CustomersPage() {
           </div>
           <div className="overflow-auto max-h-[560px]">
             <table className="w-full text-sm">
-              <thead className="bg-slate-50 text-slate-600 sticky top-0"><tr><th className="text-left px-4 py-3">Customer</th><th className="text-right px-4 py-3">Outstanding</th><th className="text-right px-4 py-3">Action</th></tr></thead>
+              <thead className="bg-slate-50 text-slate-600 sticky top-0"><tr><th className="text-left px-3 py-2.5">Customer</th><th className="text-right px-3 py-2.5 whitespace-nowrap">Outstanding</th><th className="w-10 px-2 py-2.5"><span className="sr-only">Actions</span></th></tr></thead>
               <tbody className="divide-y divide-slate-100">
                 {filteredCustomers.map(c => (
-                  <tr key={c.id} className={(selected===c.id?'bg-teal-50/60 ':'') + (c.is_archived ? 'opacity-75' : '')}>
-                    <td className="px-4 py-3"><div className="flex items-center gap-2"><button onClick={()=>setSelected(c.id)} className="text-left font-medium text-slate-800 hover:text-teal-700 underline-offset-2 hover:underline">{c.name}</button>{c.is_archived && <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">Archived</span>}</div><div className="text-[11px] text-slate-500">{c.phone||''}</div></td>
-                    <td className={"px-4 py-3 text-right font-semibold " + (c.balance>0?'text-rose-700':'text-emerald-700')}>{formatPKR(c.balance)}</td>
-                    <td className="px-4 py-3 text-right"><div className="flex justify-end gap-1.5 flex-wrap">
-                      <button disabled={busy} onClick={()=>openEdit(c)} title="Edit name, phone, address or notes" className="inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded border border-slate-300 text-slate-700 hover:bg-slate-50"><Pencil size={12}/>Edit</button>
-                      {c.balance>0.01 && !c.is_archived && <button onClick={()=>openPay(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-teal-300 text-teal-700 hover:bg-teal-50">Receive</button>}
-                      {c.is_archived ? (<button disabled={busy} onClick={()=>restoreCustomer(c.id)} className="text-xs px-2.5 py-1.5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50">Restore</button>) : (c.balance > 0.01 ? (<span className="text-[11px] px-2 py-1.5 rounded border border-slate-200 text-slate-500 bg-slate-50" title="Outstanding balance must be 0 before archiving">Clear balance to archive</span>) : (<button disabled={busy} onClick={()=>archiveCustomer(c.id)} title="Archive customer (history will be kept)" className="text-xs px-2.5 py-1.5 rounded border border-amber-300 text-amber-700 hover:bg-amber-50">Archive</button>))}
-                      <button disabled={busy} onClick={()=>deleteCustomer(c.id)} title={c.balance>0.01 ? 'Clear outstanding balance before Delete Permanently' : 'Delete Permanently (history is unlinked, not deleted)'} className={`inline-flex items-center gap-1 text-xs px-2.5 py-1.5 rounded border border-rose-200 text-rose-700 hover:bg-rose-50 disabled:opacity-50 ${c.balance>0.01 ? 'opacity-50' : ''}`}><Trash2 size={12}/>Delete Permanently</button>
-                    </div></td>
+                  <tr key={c.id} className={(selected===c.id?'bg-teal-50/60 ':'hover:bg-slate-50/60 ') + (c.is_archived ? 'opacity-75' : '')}>
+                    <td className="px-3 py-2.5 min-w-0">
+                      <button onClick={()=>setSelected(c.id)} className="block max-w-[190px] truncate text-left font-medium text-slate-800 hover:text-teal-700 underline-offset-2 hover:underline">{c.name}</button>
+                      <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                        <span className="truncate max-w-[150px]">{c.phone || 'No phone'}</span>
+                        {c.is_archived && <span className="shrink-0 text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 border border-slate-200">Archived</span>}
+                      </div>
+                    </td>
+                    <td className={"px-3 py-2.5 text-right font-semibold whitespace-nowrap " + (c.balance>0?'text-rose-700':'text-emerald-700')}>{formatPKR(c.balance)}</td>
+                    <td className="px-2 py-2.5 text-right">
+                      <button type="button" aria-label={`Actions for ${c.name}`} aria-haspopup="menu" aria-expanded={menu?.id===c.id} onClick={(e)=>toggleMenu(c.id, e)} className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-slate-600 hover:bg-slate-100 hover:text-slate-900 border border-transparent hover:border-slate-200 text-lg leading-none">⋮</button>
+                    </td>
                   </tr>
                 ))}
                 {filteredCustomers.length === 0 && <tr><td colSpan={3} className="px-4 py-10 text-center text-slate-500">{q ? <>No customer found for &quot;{search}&quot;.</> : (showArchived ? 'No customers found.' : 'No active customers found.')}</td></tr>}
@@ -437,6 +461,38 @@ export default function CustomersPage() {
           </div>
         </div>
       </div>
+
+      {menu && menuCustomer && (
+        <>
+          <div className="fixed inset-0 z-40" onClick={()=>setMenu(null)} />
+          <div role="menu" aria-label={`Actions for ${menuCustomer.name}`} className="fixed z-50 w-56 rounded-xl border border-slate-200 bg-white shadow-xl py-1.5 text-sm" style={{ left: menu.left, top: menu.top }}>
+            <div className="px-3 py-1.5 text-xs font-semibold text-slate-600 truncate border-b border-slate-100 mb-1">{menuCustomer.name}</div>
+            <button type="button" role="menuitem" disabled={busy || menuCustomer.balance <= 0.01 || menuCustomer.is_archived} onClick={()=>{ setMenu(null); openPay(menuCustomer.id); }} className="w-full flex items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-teal-50 hover:text-teal-800 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+              <Wallet size={15}/>Receive Payment
+            </button>
+            <button type="button" role="menuitem" disabled={busy} onClick={()=>{ setMenu(null); openEdit(menuCustomer); }} className="w-full flex items-center gap-2 px-3 py-2 text-left text-slate-700 hover:bg-slate-50 disabled:opacity-45">
+              <Pencil size={15}/>Edit Details
+            </button>
+            {menuCustomer.is_archived ? (
+              <button type="button" role="menuitem" disabled={busy} onClick={()=>{ setMenu(null); restoreCustomer(menuCustomer.id); }} className="w-full flex items-center gap-2 px-3 py-2 text-left text-emerald-700 hover:bg-emerald-50 disabled:opacity-45">
+                <RotateCcw size={15}/>Restore
+              </button>
+            ) : (
+              <div>
+                <button type="button" role="menuitem" disabled={busy || menuCustomer.balance > 0.01} onClick={()=>{ setMenu(null); archiveCustomer(menuCustomer.id); }} className="w-full flex items-center gap-2 px-3 py-2 text-left text-amber-700 hover:bg-amber-50 disabled:opacity-45 disabled:cursor-not-allowed disabled:hover:bg-transparent">
+                  <Archive size={15}/>Archive
+                </button>
+                {menuCustomer.balance > 0.01 && <div className="px-9 pb-1.5 text-[10px] text-slate-400">Clear balance to archive</div>}
+              </div>
+            )}
+            <div className="border-t border-slate-100 mt-1 pt-1">
+              <button type="button" role="menuitem" disabled={busy} onClick={()=>{ setMenu(null); deleteCustomer(menuCustomer.id); }} className="w-full flex items-center gap-2 px-3 py-2 text-left text-rose-700 hover:bg-rose-50 font-medium disabled:opacity-45">
+                <Trash2 size={15}/>Delete Permanently
+              </button>
+            </div>
+          </div>
+        </>
+      )}
     </div>
   );
 }

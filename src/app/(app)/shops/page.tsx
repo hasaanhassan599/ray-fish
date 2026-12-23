@@ -1,9 +1,9 @@
 ﻿"use client";
 import { useEffect, useState } from 'react';
-import { getMode, loadDb, insertShop, updateShop } from '@/lib/db';
+import { getMode, loadDb, insertShop, updateShop, deleteShop } from '@/lib/db';
 import { saveDemo, uid } from '@/lib/store';
 import type { DemoDB } from '@/lib/store';
-import { Plus, Pencil, X, RefreshCw } from 'lucide-react';
+import { Plus, Pencil, Trash2, X, RefreshCw } from 'lucide-react';
 
 const empty = { name: '', shop_type: 'regular' as 'small'|'regular', address: '', status: 'active' as 'active'|'inactive' };
 
@@ -55,6 +55,30 @@ export default function ShopsPage() {
     catch(e:any){ setErr(e?.message||'Failed'); } finally { setBusy(false); }
   }
 
+  async function removeShop(s: any) {
+    if (!db) return;
+    if (!confirm(`DELETE "${s.name}"?\n\nThe shop itself will be removed permanently. Linked sales, expenses, stock, purchases, payments, udhar and staff are preserved with their shop left blank (shop_id = null). This cannot be undone.`)) return;
+    setBusy(true); setErr('');
+    try {
+      if (mode === 'supabase') {
+        await deleteShop(s.id);
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        next.shops = next.shops.filter(x => x.id !== s.id);
+        for (const key of ['sales', 'expenses', 'stock_movements', 'payments', 'customer_dues', 'purchases', 'malmunde_entries', 'beopari_entries'] as const) {
+          for (const row of (next[key] || []) as any[]) {
+            if (row.shop_id === s.id) row.shop_id = null;
+            if (row.related_shop_id === s.id) row.related_shop_id = null;
+          }
+        }
+        for (const st of next.staff as any[]) if (st.default_shop_id === s.id) st.default_shop_id = null;
+        persist(next);
+      }
+    } catch (e: any) { setErr(e?.message || 'Could not delete shop.'); }
+    finally { setBusy(false); }
+  }
+
   if (!db) return <div className="text-slate-500">Loading...</div>;
 
   return (
@@ -64,8 +88,10 @@ export default function ShopsPage() {
           <h1 className="text-2xl font-bold text-slate-900">Shop Management</h1>
           <p className="text-sm text-slate-500">Add new shops anytime. No fixed limit. {mode==='supabase'? <span className="text-emerald-700">Synced via Supabase.</span>: <span className="text-amber-700">Demo/local mode.</span>}</p>
         </div>
-        <div className="flex gap-2"><button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 px-3 py-2.5 rounded-lg text-sm"><RefreshCw size={16}/>Refresh</button><button onClick={openAdd} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2.5 rounded-lg text-sm font-medium"><Plus size={18} />Add Shop</button></div>
+        <div className="flex gap-2"><button onClick={refresh} className="inline-flex items-center gap-2 bg-white border border-slate-300 hover:bg-slate-50 px-3 py-2 rounded-lg text-sm"><RefreshCw size={16}/>Refresh</button><button onClick={openAdd} className="inline-flex items-center gap-2 bg-teal-700 hover:bg-teal-800 text-white px-4 py-2 rounded-lg text-sm font-medium"><Plus size={18} />Add Shop</button></div>
       </div>
+
+      {err && !showForm && <div className="text-sm text-red-700 bg-red-50 border border-red-200 rounded-lg px-4 py-2.5">{err}</div>}
 
       {showForm && (
         <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm">
@@ -114,22 +140,23 @@ export default function ShopsPage() {
                 <th className="text-left px-4 py-3 font-medium">Type</th>
                 <th className="text-left px-4 py-3 font-medium">Address</th>
                 <th className="text-left px-4 py-3 font-medium">Status</th>
-                <th className="text-right px-4 py-3 font-medium">Actions</th>
+                <th className="text-right px-4 py-3 font-medium whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
               {db.shops.map((s: any) => (
                 <tr key={s.id} className="hover:bg-slate-50/50">
-                  <td className="px-4 py-3 font-medium text-slate-800">{s.name}</td>
-                  <td className="px-4 py-3 capitalize">{s.shop_type}</td>
+                  <td className="px-4 py-3 font-medium text-slate-800 whitespace-nowrap">{s.name}</td>
+                  <td className="px-4 py-3 capitalize text-slate-600">{s.shop_type}</td>
                   <td className="px-4 py-3 text-slate-600">{s.address || '-'}</td>
                   <td className="px-4 py-3">
                     <span className={`inline-flex px-2 py-0.5 rounded-full text-xs font-medium ${s.status === 'active' ? 'bg-emerald-100 text-emerald-700' : 'bg-slate-200 text-slate-600'}`}>{s.status}</span>
                   </td>
                   <td className="px-4 py-3 text-right">
-                    <div className="inline-flex gap-2">
-                      <button onClick={() => openEdit(s)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border border-slate-300 hover:bg-slate-50 text-xs"><Pencil size={14} />Edit</button>
-                      <button onClick={() => toggleStatus(s.id)} className="px-2.5 py-1.5 rounded border border-slate-300 hover:bg-slate-50 text-xs">{s.status === 'active' ? 'Deactivate' : 'Activate'}</button>
+                    <div className="inline-flex items-center justify-end gap-1.5 flex-wrap">
+                      <button disabled={busy} onClick={() => openEdit(s)} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700 disabled:opacity-50"><Pencil size={13} />Edit</button>
+                      <button disabled={busy} onClick={() => toggleStatus(s.id)} className="px-2.5 py-1.5 rounded-lg border border-slate-300 hover:bg-slate-50 text-xs font-medium text-slate-700 disabled:opacity-50 whitespace-nowrap">{s.status === 'active' ? 'Deactivate' : 'Activate'}</button>
+                      <button disabled={busy} onClick={() => removeShop(s)} title={`Delete ${s.name}`} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-medium disabled:opacity-50"><Trash2 size={13} />Delete</button>
                     </div>
                   </td>
                 </tr>
