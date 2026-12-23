@@ -1,12 +1,11 @@
-"use client";
+﻿"use client";
 /* eslint-disable @next/next/no-img-element */
 import { useEffect, useState } from 'react';
 import { getMode, loadDb, updateShop } from '@/lib/db';
-import { resetDemo, loadDemo, saveDemo, loadSettings, saveSettings, defaultSettings } from '@/lib/store';
+import { loadDemo, saveDemo, loadSettings, saveSettings, defaultSettings } from '@/lib/store';
 import type { DemoDB, AppSettings } from '@/lib/store';
 import { isSupabaseConfigured } from '@/lib/supabase-browser';
 import BrandLogo from '@/components/BrandLogo';
-import DemoMigration from '@/components/DemoMigration';
 
 export default function SettingsPage() {
   const [msg, setMsg] = useState('');
@@ -22,23 +21,6 @@ export default function SettingsPage() {
     setSettings(loadSettings());
     (async () => { try { const d = await loadDb(); setDb(d); setShop97(d.shops[0]?.name || 'Shop 97'); setShop98(d.shops[1]?.name || 'Shop 98'); } catch { const d = loadDemo(); setDb(d); setShop97(d.shops[0]?.name || 'Shop 97'); setShop98(d.shops[1]?.name || 'Shop 98'); } })();
   }, []);
-
-  function handleResetDemo() {
-    if (!confirm('Reset demo data? This will erase local demo sales/expenses/etc. and restore sample data. This does NOT affect Supabase.')) return;
-    resetDemo();
-    loadDemo();
-    setMsg('Demo data was reset. Refresh pages to see sample data.');
-    setErr('');
-  }
-
-  function exportDemo() {
-    const data = localStorage.getItem('fishbiz_demo_v1') || '{}';
-    const blob = new Blob([data], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url; a.download = `fishbiz-demo-backup-${new Date().toISOString().slice(0,10)}.json`; a.click();
-    URL.revokeObjectURL(url);
-  }
 
   function readImageFile(file: File, onLoad: (dataUrl: string) => void) {
     if (!file.type.startsWith('image/')) { setErr('Please select an image file.'); return; }
@@ -183,17 +165,6 @@ export default function SettingsPage() {
             </ol>
           </div>
         )}
-      </div>
-
-      <DemoMigration onDone={() => { loadDb().then(setDb).catch(() => {}); }} />
-
-      <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-3">
-        <h2 className="font-semibold text-slate-800">Demo Data (safe)</h2>
-        <p className="text-sm text-slate-500">Demo mode stores data in your browser localStorage only. It is for testing, not real business records.</p>
-        <div className="flex gap-2">
-          <button onClick={exportDemo} className="px-4 py-2 rounded-lg text-sm border border-slate-300 hover:bg-slate-50">Export Demo Data (JSON)</button>
-          <button onClick={handleResetDemo} className="px-4 py-2 rounded-lg text-sm border border-amber-300 text-amber-700 hover:bg-amber-50">Reset Demo Data</button>
-        </div>
       </div>
 
       <div className="bg-white border border-slate-200 rounded-xl p-5 shadow-sm space-y-2">
