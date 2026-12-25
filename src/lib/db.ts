@@ -251,6 +251,40 @@ export async function insertShop(row: any) { return must(insertRow("shops", row)
 export async function updateShop(id: string, patch: any) { return must(updateRow("shops", patch).eq("id", id).select().single()); }
 export async function insertFishType(row: any) { return must(insertRow("fish_types", row).select().single()); }
 export async function updateFishType(id: string, patch: any) { return must(updateRow("fish_types", patch).eq("id", id).select().single()); }
+
+export async function deleteFishType(id: string) {
+  const sb = getSupabase();
+  await ensureUuidLookup();
+  const fishId = resolveDbId("fish_types", id);
+  if (!fishId) throw new Error("Invalid fish type ID.");
+
+  const refs: [string, string, string][] = [
+    ["sale_items", "fish_type_id", "sales"],
+    ["purchases", "fish_type_id", "purchases/stock-in"],
+    ["stock_movements", "fish_type_id", "stock movements"],
+    ["malmunde_entries", "fish_type_id", "malmunde entries"],
+    ["beopari_entries", "fish_type_id", "beopari entries"],
+  ];
+  for (const [table, col, label] of refs) {
+    const r = await sb.from(table).select("id").eq(col, fishId).limit(1);
+    if (r.error) {
+      if (OPTIONAL_TABLES.has(table) && isMissingTableError(r.error)) continue;
+      throw new Error(`${table}: ${errMsg(r.error)}`);
+    }
+    if ((r.data || []).length > 0) {
+      throw new Error(`Cannot delete this fish type because it is used in ${label}. Remove those records first, or keep this fish type.`);
+    }
+  }
+
+  const d = await sb.from("fish_types").delete().eq("id", fishId);
+  if (d.error) {
+    const msg = errMsg(d.error);
+    if (msg.toLowerCase().includes("foreign key") || msg.toLowerCase().includes("violates")) {
+      throw new Error("Cannot delete this fish type because it is linked to existing sales/stock records.");
+    }
+    throw new Error(isRlsError(d.error) ? `${msg} (Only a Supabase admin can delete fish types.)` : msg);
+  }
+}
 export async function insertStaff(row: any) { return must(insertRow("staff", row).select().single()); }
 export async function updateStaff(id: string, patch: any) { return must(updateRow("staff", patch).eq("id", id).select().single()); }
 export async function insertCustomer(row: any) { return must(insertRow("customers", row).select().single()); }

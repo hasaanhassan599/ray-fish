@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getMode, loadDb, insertFishType, insertPurchase, insertStockMovement, insertMalmunde, updateMalmunde } from "@/lib/db";
+import { getMode, loadDb, insertFishType, deleteFishType, insertPurchase, insertStockMovement, insertMalmunde, updateMalmunde } from "@/lib/db";
 import { saveDemo, uid, stockForShopFish, combinedStockForFish } from "@/lib/store";
 import type { DemoDB } from "@/lib/store";
 import { formatPKR, formatKG, todayISO } from "@/lib/format";
-import { Plus, RefreshCw } from "lucide-react";
+import { Plus, RefreshCw, Trash2 } from "lucide-react";
 
 export default function StockPage() {
   const [db, setDb] = useState<DemoDB | null>(null);
@@ -76,6 +76,41 @@ export default function StockPage() {
       setShowFish(false); setFishName(""); setBuyPrice(""); setSellPrice("");
       setMsg("Fish type added.");
     } catch(e:any){ setErr(e?.message||"Failed"); } finally { setBusy(false); }
+  }
+
+  async function removeFishType(f: any) {
+    if (!db) return;
+    if (!confirm(`DELETE fish type "${f.name}"?\n\nThis removes only the fish variety from the list. Existing sales, register, stock and malmunde history will be kept. This cannot be undone.`)) return;
+    setBusy(true); setErr(""); setMsg("");
+    try {
+      if (mode === "supabase") {
+        await deleteFishType(f.id);
+        await refresh();
+      } else {
+        const next: DemoDB = JSON.parse(JSON.stringify(db));
+        const refs: [string, string, string][] = [
+          ["sale_items", "fish_type_id", "sale items"],
+          ["purchases", "fish_type_id", "purchases"],
+          ["stock_movements", "fish_type_id", "stock movements"],
+          ["malmunde_entries", "fish_type_id", "malmunde entries"],
+          ["beopari_entries", "fish_type_id", "beopari entries"],
+        ];
+        for (const [key, col, label] of refs) {
+          const rows = (next as any)[key] || [];
+          if (rows.some((r: any) => r[col] === f.id)) {
+            throw new Error(`Cannot delete "${f.name}" because it is used in ${label}. Remove those records first, or keep this fish type.`);
+          }
+        }
+        next.fish_types = next.fish_types.filter((x: any) => x.id !== f.id);
+        persist(next);
+      }
+      if (fType === f.id) setFType("all");
+      if (pFish === f.id) setPFish("");
+      if (mFish === f.id) setMFish("");
+      if (mmFish === f.id) setMmFish("");
+      setMsg(`Fish type "${f.name}" deleted.`);
+    } catch(e:any){ setErr(e?.message||"Could not delete fish type."); }
+    finally { setBusy(false); }
   }
 
   async function addPurchase(e: React.FormEvent) {
@@ -290,7 +325,7 @@ export default function StockPage() {
           <p className="text-xs text-slate-500">This is optional manual tracking. Selling is never blocked by these numbers.</p>
         </div>
         <div className="overflow-x-auto">
-          <table className="w-full text-sm min-w-[700px]">
+          <table className="w-full text-sm min-w-[760px]">
             <thead className="bg-slate-50 text-slate-600">
               <tr>
                 <th className="text-left px-4 py-2.5 font-medium">Fish</th>
@@ -298,6 +333,7 @@ export default function StockPage() {
                 {activeShops.map((s: any) => <th key={s.id} className="text-right px-4 py-2.5 font-medium">{s.name}</th>)}
                 <th className="text-right px-4 py-2.5 font-medium">Malmunde (On Hand)</th>
                 <th className="text-right px-4 py-2.5 font-medium">Malmunde Est. Value</th>
+                <th className="text-right px-4 py-2.5 font-medium whitespace-nowrap">Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100">
@@ -315,10 +351,13 @@ export default function StockPage() {
                     })}
                     <td className="px-4 py-2.5 text-right text-amber-700 font-medium">{formatKG(mm)}</td>
                     <td className="px-4 py-2.5 text-right text-amber-700">{formatPKR(mmVal)}</td>
+                    <td className="px-4 py-2.5 text-right">
+                      <button disabled={busy} onClick={() => removeFishType(f)} title={`Delete ${f.name}`} className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-rose-200 text-rose-700 hover:bg-rose-50 text-xs font-medium disabled:opacity-50"><Trash2 size={13} />Delete</button>
+                    </td>
                   </tr>
                 );
               })}
-              {fishTypes.length === 0 && <tr><td colSpan={4 + activeShops.length} className="px-4 py-8 text-center text-slate-400">No fish types yet. Add one to begin.</td></tr>}
+              {fishTypes.length === 0 && <tr><td colSpan={5 + activeShops.length} className="px-4 py-8 text-center text-slate-400">No fish types yet. Add one to begin.</td></tr>}
             </tbody>
           </table>
         </div>
